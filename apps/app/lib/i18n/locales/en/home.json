@@ -1,4 +1,11 @@
 {
+  "signInTitle": "Sign in to Nilo",
+  "selectWorkspaceTitle": "Choose a workspace",
+  "emptyTitle": "No pages in this workspace",
+  "pagesFailed": "Couldn’t load your pages",
+  "tryAgain": "Check your connection and try again.",
+  "retry": "Try again",
+  "noRecentTitle": "No recently visited pages",
   "signInPrompt": "Sign in to start building your workspace.",
   "selectWorkspace": "Select a workspace from the sidebar to get started.",
   "empty": "Your workspace is empty. Create your first page to begin.",

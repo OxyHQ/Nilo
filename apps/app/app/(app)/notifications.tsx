@@ -77,7 +77,7 @@ export default function NotificationsScreen() {
   const [pushLoading, setPushLoading] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
 
-  const { data, isLoading } = useNotifications();
+  const { data, isLoading, isError, refetch } = useNotifications();
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
   const dismiss = useDismissNotification();
@@ -225,10 +225,18 @@ export default function NotificationsScreen() {
           <View className="items-center justify-center py-12">
             <Loading variant="spinner" text={t('common.loading')} />
           </View>
+        ) : isError && notifications.length === 0 ? (
+          <View className="px-6">
+            <EmptyState
+              title={t('notifications.loadFailed')}
+              description={t('home.tryAgain')}
+              action={{ label: t('home.retry'), onPress: () => void refetch() }}
+            />
+          </View>
         ) : notifications.length === 0 ? (
           <View className="px-6">
             <EmptyState
-              // icon: Bell
+              icon={RiNotification3Line}
               title={t('notifications.emptyTitle')}
               description={t('notifications.emptyBody')}
             />

@@ -1,4 +1,5 @@
 {
+  "loadFailed": "Couldn’t load notifications",
   "title": "Notifications",
   "subtitle": "Manage your notification preferences",
   "pushNotifications": "Push Notifications",

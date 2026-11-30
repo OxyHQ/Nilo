@@ -1,4 +1,5 @@
 {
+  "loadFailed": "No se pudieron cargar las notificaciones",
   "title": "Notificaciones",
   "subtitle": "Gestiona tus preferencias de notificaciones",
   "pushNotifications": "Notificaciones push",

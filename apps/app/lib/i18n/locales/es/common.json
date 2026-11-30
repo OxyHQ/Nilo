@@ -1,4 +1,5 @@
 {
+  "pickerNoMatchesHint": "Prueba con otro nombre o borra la búsqueda.",
   "or": "O",
   "loading": "Cargando...",
   "error": "Error",

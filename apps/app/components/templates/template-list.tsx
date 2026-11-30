@@ -3,8 +3,8 @@ import { Button } from '@oxy.so/bloom/button';
 import { EmptyState } from '@oxy.so/bloom/empty-state';
 import { Item } from '@oxy.so/bloom/item';
 import { Loading } from '@oxy.so/bloom/loading';
-import { Text } from '@oxy.so/bloom/typography';
 import { IconDisplay } from '@/components/page-chrome/icon-display';
+import { WorkspaceEmptyArt } from '@/components/workspace/WorkspaceEmptyArt';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useTemplates } from '@/lib/hooks/use-pages';
 import type { Page } from '@/lib/types/pages';
@@ -30,26 +30,20 @@ export function TemplateList({
     );
   if (isError)
     return (
-      <View className="px-3 py-2 gap-2 items-start">
-        <Text accessibilityRole="alert" className="text-xs text-destructive">
-          {t('pages.templates.loadFailed')}
-        </Text>
-        <Button
-          appearance="plain"
-          size="sm"
-          accessibilityLabel={t('pages.templates.retry')}
-          onPress={() => void refetch()}
-        >
-          {t('pages.templates.retry')}
-        </Button>
-      </View>
+      <EmptyState
+        variant="compact"
+        title={t('pages.templates.loadFailed')}
+        description={t('home.tryAgain')}
+        action={{ label: t('pages.templates.retry'), onPress: () => void refetch() }}
+      />
     );
   if (!data?.pages.length)
     return (
       <EmptyState
         variant="compact"
-        // icon: LayoutTemplate
+        illustration={<WorkspaceEmptyArt name="writing" size={76} />}
         title={t('pages.templates.empty')}
+        description={t('pages.templates.emptyDescription')}
       />
     );
   return (

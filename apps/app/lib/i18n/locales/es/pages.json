@@ -193,6 +193,7 @@
   "noAccess": "No tienes acceso a esta página",
   "restricted": "Página restringida",
   "templates": {
+    "emptyDescription": "Aquí aparecerán las páginas guardadas como plantillas.",
     "badge": "Plantilla",
     "makeTemplate": "Convertir en plantilla",
     "makeRegular": "Convertir en una página normal",
