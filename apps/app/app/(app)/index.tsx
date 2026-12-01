@@ -4,8 +4,9 @@ import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { RiAddLine } from '@oxy.so/bloom/icons/RiAddLine';
 import { RiTimeLine } from '@oxy.so/bloom/icons/RiTimeLine';
-import { useOxy } from '@oxy.so/services/ui/client';
+import { OxySignInButton, useOxy } from '@oxy.so/services/ui/client';
 import { Button } from '@oxy.so/bloom/button';
+import { EmptyState } from '@oxy.so/bloom/empty-state';
 import { Loading } from '@oxy.so/bloom/loading';
 import { Text } from '@oxy.so/bloom/typography';
 import { Card } from '@oxy.so/bloom/card';
@@ -14,6 +15,7 @@ import { PageHeader } from '@oxy.so/bloom/page-header';
 import { Screen, ScreenScrollView } from '@oxy.so/bloom/screen';
 import { useTranslation } from '@/hooks/useTranslation';
 import { IconDisplay } from '@/components/page-chrome/icon-display';
+import { WorkspaceEmptyArt } from '@/components/workspace/WorkspaceEmptyArt';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
 import { useRecentPageIds } from '@/lib/hooks/use-recent-pages';
 import { usePages } from '@/lib/hooks/use-pages';
@@ -30,7 +32,7 @@ export default function HomePage() {
   const { isAuthenticated, user } = useOxy();
   const currentWorkspaceId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const recentPageIds = useRecentPageIds(currentWorkspaceId);
-  const { data, isLoading } = usePages(currentWorkspaceId);
+  const { data, isLoading, isError, refetch } = usePages(currentWorkspaceId);
   const openNewPage = useNewPageStore((s) => s.open);
 
   const pages = data?.pages;
@@ -48,32 +50,34 @@ export default function HomePage() {
   if (!isAuthenticated || !currentWorkspaceId || isLoading || !hasPages) {
     return (
       <Screen scroll="content" className="items-center justify-center px-6">
-        <View className="max-w-md items-center gap-4">
-          <Text className="text-3xl font-semibold text-foreground text-center">Nilo</Text>
+        <View className="w-full max-w-md">
           {!isAuthenticated ? (
-            <Text className="text-base text-muted-foreground text-center">
-              {t('home.signInPrompt')}
-            </Text>
+            <EmptyState
+              illustration={<WorkspaceEmptyArt name="writing" />}
+              title={t('home.signInTitle')}
+              description={t('home.signInPrompt')}
+              footer={<OxySignInButton variant="contained" />}
+            />
           ) : !currentWorkspaceId ? (
-            <Text className="text-base text-muted-foreground text-center">
-              {t('home.selectWorkspace')}
-            </Text>
+            <EmptyState
+              title={t('home.selectWorkspaceTitle')}
+              description={t('home.selectWorkspace')}
+            />
           ) : isLoading ? (
             <Loading variant="spinner" accessibilityLabel={t('common.loading')} />
+          ) : isError ? (
+            <EmptyState
+              title={t('home.pagesFailed')}
+              description={t('home.tryAgain')}
+              action={{ label: t('home.retry'), onPress: () => void refetch() }}
+            />
           ) : (
-            <>
-              <Text className="text-base text-muted-foreground text-center">{t('home.empty')}</Text>
-              <Button
-                appearance="solid"
-                tone="accent"
-                size="lg"
-                accessibilityLabel={t('home.createFirstPage')}
-                onPress={handleCreate}
-                leadingIcon={RiAddLine}
-              >
-                {t('home.createFirstPage')}
-              </Button>
-            </>
+            <EmptyState
+              illustration={<WorkspaceEmptyArt name="writing" />}
+              title={t('home.emptyTitle')}
+              description={t('home.empty')}
+              action={{ label: t('home.createFirstPage'), icon: RiAddLine, onPress: handleCreate }}
+            />
           )}
         </View>
       </Screen>
@@ -118,7 +122,12 @@ export default function HomePage() {
               ))}
             </ResponsiveGrid>
           ) : (
-            <Text className="text-sm text-muted-foreground">{t('home.noRecent')}</Text>
+            <EmptyState
+              variant="compact"
+              illustration={<WorkspaceEmptyArt name="search" size={76} />}
+              title={t('home.noRecentTitle')}
+              description={t('home.noRecent')}
+            />
           )}
         </View>
       </ScreenScrollView>

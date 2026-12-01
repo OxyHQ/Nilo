@@ -1,4 +1,11 @@
 {
+  "signInTitle": "Inicia sesión en Nilo",
+  "selectWorkspaceTitle": "Elige un espacio de trabajo",
+  "emptyTitle": "Este espacio aún no tiene páginas",
+  "pagesFailed": "No se pudieron cargar tus páginas",
+  "tryAgain": "Comprueba tu conexión y vuelve a intentarlo.",
+  "retry": "Volver a intentar",
+  "noRecentTitle": "No has visitado páginas recientemente",
   "signInPrompt": "Inicia sesión para empezar a construir tu espacio de trabajo.",
   "selectWorkspace": "Selecciona un espacio de trabajo en la barra lateral para empezar.",
   "empty": "Tu espacio de trabajo está vacío. Crea tu primera página para empezar.",

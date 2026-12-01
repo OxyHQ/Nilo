@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
-import { Button } from '@oxy.so/bloom/button';
 import { Dialog, useDialogControl } from '@oxy.so/bloom/dialog';
 import { EmptyState } from '@oxy.so/bloom/empty-state';
 import { Loading } from '@oxy.so/bloom/loading';
 import { TextFieldInput } from '@oxy.so/bloom/text-field';
-import { Text } from '@oxy.so/bloom/typography';
 import { useTranslation } from '@/hooks/useTranslation';
+import { WorkspaceEmptyArt } from '@/components/workspace/WorkspaceEmptyArt';
 import { normalizeMentionQuery } from './mention-search';
 
 /**
@@ -67,18 +66,22 @@ export function SearchPickerDialog({
         />
         {loading ? <Loading variant="inline" text={t('common.loading')} /> : null}
         {failure ? (
-          <>
-            <Text variant="body-regular" accessibilityRole="alert">
-              {failure.message}
-            </Text>
-            <Button appearance="outline" tone="neutral" onPress={failure.onRetry}>
-              {failure.retry}
-            </Button>
-          </>
+          <EmptyState
+            variant="compact"
+            title={failure.message}
+            action={{ label: failure.retry, onPress: failure.onRetry }}
+          />
         ) : null}
         <ScrollView keyboardShouldPersistTaps="handled">
           {children((then) => control.close(then))}
-          {empty !== null ? <EmptyState variant="compact" title={empty} /> : null}
+          {!loading && !failure && empty !== null ? (
+            <EmptyState
+              variant="compact"
+              title={empty}
+              illustration={<WorkspaceEmptyArt name="search" size={76} />}
+              description={search.trim() ? t('common.pickerNoMatchesHint') : undefined}
+            />
+          ) : null}
         </ScrollView>
       </View>
     </Dialog>
