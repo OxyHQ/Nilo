@@ -32,7 +32,7 @@ const PUBLISHED = /^\/pub\/([a-z0-9-]{1,120})(?:\/([^/]+))?\/?$/;
 
 const meta = (attribute, name, content) =>
   `<meta ${attribute}="${name}" content="${escapeHtml(content)}">`;
-const productImage = 'https://nilo.so/og-image-editorial.jpg';
+const productImage = 'https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa';
 const productImageAlt = 'Two people pass a sheet of paper in front of the large orange Nilo logo.';
 const productDescription = 'Nilo is your workspace for docs, databases, and AI.';
 const productPreview = [

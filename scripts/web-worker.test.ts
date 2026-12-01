@@ -95,7 +95,7 @@ describe('published pages', () => {
   test('only adds the generic product preview to the bare root', async () => {
     const root = await (await visit('/')).text();
     expect(root).toContain(
-      '<meta property="og:image" content="https://nilo.so/og-image-editorial.jpg">',
+      '<meta property="og:image" content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa">',
     );
     expect(root).toContain('<meta name="twitter:card" content="summary_large_image">');
     for (const route of ['/?open=page', '/workspace/page', '/embed/page']) {

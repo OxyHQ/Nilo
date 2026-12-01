@@ -40,7 +40,7 @@ export default function Root({ children }: PropsWithChildren) {
           property="og:description"
           content="Nilo — your workspace for docs, databases, and AI."
         />
-        <meta property="og:image" content="/og-image.png" />
+        <meta property="og:image" content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa" />
 
         {/* Twitter Card Meta Tags */}
         <meta property="twitter:card" content="summary_large_image" />
@@ -50,7 +50,10 @@ export default function Root({ children }: PropsWithChildren) {
           property="twitter:description"
           content="Nilo — your workspace for docs, databases, and AI."
         />
-        <meta property="twitter:image" content="/og-image.png" />
+        <meta
+          property="twitter:image"
+          content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa"
+        />
 
         {/* Startup fallback; Bloom adopts one entry and becomes the runtime owner. */}
         <meta name="theme-color" content="#f9f3ea" media="(prefers-color-scheme: light)" />
