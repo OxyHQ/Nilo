@@ -9,8 +9,8 @@
  * instead.
  *
  * `run_worker_first = true` in wrangler.toml means this runs for every request
- * and passes it to `env.ASSETS`; it changes a response only for the stale-asset
- * case below. (That flag was set for the retired edge-activity observer; going
+ * and passes it to `env.ASSETS`; it handles missing assets and social metadata
+ * on public HTML routes. (That flag was set for the retired edge-activity observer; going
  * back to running only on a miss is a separate change.) `public/_headers` sets
  * the caching headers, and Workers static assets honours it.
  *
@@ -29,6 +29,28 @@ import {
 
 /** `/pub/<slug>` and `/pub/<slug>/<pageId>`: a published page and its subpages. */
 const PUBLISHED = /^\/pub\/([a-z0-9-]{1,120})(?:\/([^/]+))?\/?$/;
+
+const meta = (attribute, name, content) =>
+  `<meta ${attribute}="${name}" content="${escapeHtml(content)}">`;
+const productImage = 'https://nilo.so/og-image-editorial.jpg';
+const productImageAlt = 'Two people pass a sheet of paper in front of the large orange Nilo logo.';
+const productDescription = 'Nilo is your workspace for docs, databases, and AI.';
+const productPreview = [
+  meta('property', 'og:type', 'website'),
+  meta('property', 'og:title', 'Nilo'),
+  meta('property', 'og:url', 'https://nilo.so/'),
+  meta('property', 'og:description', productDescription),
+  meta('property', 'og:image', productImage),
+  meta('property', 'og:image:type', 'image/jpeg'),
+  meta('property', 'og:image:width', '1200'),
+  meta('property', 'og:image:height', '630'),
+  meta('property', 'og:image:alt', productImageAlt),
+  meta('name', 'twitter:card', 'summary_large_image'),
+  meta('name', 'twitter:title', 'Nilo'),
+  meta('name', 'twitter:description', productDescription),
+  meta('name', 'twitter:image', productImage),
+  meta('name', 'twitter:image:alt', productImageAlt),
+].join('');
 
 /**
  * A published page as the API serves it to anyone, or null: no API origin
@@ -71,8 +93,6 @@ function withPublishedPage(response, data, url) {
       ? data.page.cover
       : null;
   const indexable = data.site?.allowIndexing === true;
-  const meta = (attribute, name, content) =>
-    `<meta ${attribute}="${name}" content="${escapeHtml(content)}">`;
   const head = [
     meta('name', 'description', description),
     meta('property', 'og:type', 'article'),
@@ -159,6 +179,18 @@ export default {
     ) {
       const data = await readPublishedPage(env, published[1], published[2]);
       if (data) return withPublishedPage(assetResponse, data, url);
+    }
+
+    if (
+      request.method === 'GET' &&
+      pathname === '/' &&
+      !url.search &&
+      assetResponse.ok &&
+      contentType.includes('text/html')
+    ) {
+      return new HTMLRewriter()
+        .on('head', { element: (head) => head.append(productPreview, { html: true }) })
+        .transform(assetResponse);
     }
 
     // For non-asset paths (SPA navigation routes), the platform's index.html

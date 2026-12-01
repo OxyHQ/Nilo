@@ -92,6 +92,17 @@ describe('published pages', () => {
     });
   };
 
+  test('only adds the generic product preview to the bare root', async () => {
+    const root = await (await visit('/')).text();
+    expect(root).toContain(
+      '<meta property="og:image" content="https://nilo.so/og-image-editorial.jpg">',
+    );
+    expect(root).toContain('<meta name="twitter:card" content="summary_large_image">');
+    for (const route of ['/?open=page', '/workspace/page', '/embed/page']) {
+      expect(await (await visit(route)).text()).toBe(await shell().text());
+    }
+  });
+
   test('fills in the title, summary, card and text for readers without script', async () => {
     answer(200, page());
     const result = await visit('/pub/plan');
@@ -103,6 +114,7 @@ describe('published pages', () => {
       '<meta name="description" content="Hola &lt;script&gt;alert(1)&lt;/script&gt; mundo">',
     );
     expect(html).toContain('<meta property="og:image" content="https://img.example/c.png">');
+    expect(html).not.toContain('og-image-editorial.jpg');
     expect(html).toContain('<link rel="canonical" href="https://nilo.so/pub/plan">');
     expect(html).toContain('<div id="root"><article><h1>Plan &lt;b&gt;2027&lt;/b&gt;</h1><p>Hola');
     expect(html).not.toContain('<script>alert');
