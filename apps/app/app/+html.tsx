@@ -50,7 +50,10 @@ export default function Root({ children }: PropsWithChildren) {
           property="twitter:description"
           content="Nilo — your workspace for docs, databases, and AI."
         />
-        <meta property="twitter:image" content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa" />
+        <meta
+          property="twitter:image"
+          content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa"
+        />
 
         {/* Startup fallback; Bloom adopts one entry and becomes the runtime owner. */}
         <meta name="theme-color" content="#f9f3ea" media="(prefers-color-scheme: light)" />
