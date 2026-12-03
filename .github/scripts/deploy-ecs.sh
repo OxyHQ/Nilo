@@ -22,7 +22,11 @@ aws ecs describe-task-definition --task-definition "$LIVE_TASK_DEFINITION" \
 jq --arg container "$APP" --arg image "$IMAGE_URI" '
   del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
       .compatibilities, .registeredAt, .registeredBy)
-  | .containerDefinitions |= map(if .name == $container then .image = $image else . end)
+  | .containerDefinitions |= map(if .name == $container then
+      .image = $image
+      # No code reads PUBLIC_API_URL; the live definition would carry it forever.
+      | if has("environment") then .environment |= map(select(.name != "PUBLIC_API_URL")) else . end
+    else . end)
 ' "$WORK_DIR/live.json" > "$WORK_DIR/release.json"
 
 RELEASE_TASK_DEFINITION=$(aws ecs register-task-definition \
