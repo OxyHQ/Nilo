@@ -1,0 +1,21 @@
+[
+  "^(?:/\\(app\\))?(?:/)?$",
+  "^(?:/\\(app\\))?/db/(?<id>[^/]+?)(?:/)?$",
+  "^(?:/\\(app\\))?/notifications(?:/)?$",
+  "^(?:/\\(app\\))?/p/(?<pageId>[^/]+?)(?:/)?$",
+  "^(?:/\\(app\\))?/settings(?:/)?$",
+  "^(?:/\\(app\\))?/settings/calendars(?:/)?$",
+  "^(?:/\\(app\\))?/settings/feedback(?:/)?$",
+  "^(?:/\\(app\\))?/settings/general(?:/)?$",
+  "^(?:/\\(app\\))?/settings/members(?:/)?$",
+  "^(?:/\\(app\\))?/settings/offline(?:/)?$",
+  "^(?:/\\(app\\))?/settings/workspace(?:/)?$",
+  "^(?:/\\(app\\))?/trash(?:/)?$",
+  "^/_sitemap(?:/)?$",
+  "^/form/(?<token>[^/]+?)(?:/)?$",
+  "^/invite/(?<token>[^/]+?)(?:/)?$",
+  "^/join/(?<token>[^/]+?)(?:/)?$",
+  "^/pub/(?<slug>[^/]+?)(?:/)?$",
+  "^/pub/(?<slug>[^/]+?)/(?<pageId>[^/]+?)(?:/)?$",
+  "^/share/(?<token>[^/]+?)(?:/)?$"
+]

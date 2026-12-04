@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { appRoutePatterns } from '../apps/app/scripts/generate-app-routes.mjs';
+import patterns from '../apps/app/worker/app-routes.generated.json';
 
 const entry = '../apps/app/worker/index.js';
-const spaFallback = () =>
-  new Response('<html>app</html>', { headers: { 'Content-Type': 'text/html' } });
-
 test('serves an existing asset unchanged', async () => {
   const worker = (await import(entry)).default;
   const response = new Response('asset', {
@@ -34,29 +33,109 @@ test('asset failures propagate the original error', async () => {
   ).rejects.toBe(error);
 });
 
-test('stale script requests still return 404 instead of the SPA HTML fallback', async () => {
+const document =
+  '<!doctype html><html><head><title>Nilo</title></head><body><div id="root"></div></body></html>';
+/** The asset server: the one HTML file at `/`, and a 404 for everything else. */
+const assets = {
+  fetch: async (request: Request) =>
+    new URL(request.url).pathname === '/'
+      ? new Response(document, { headers: { 'Content-Type': 'text/html', ETag: '"shell"' } })
+      : new Response(null, { status: 404 }),
+};
+const get = async (path: string, init?: RequestInit) => {
   const worker = (await import(entry)).default;
-  const result = await worker.fetch(new Request('https://example.com/_expo/static/stale.js'), {
-    ASSETS: { fetch: async () => spaFallback() },
+  return worker.fetch(new Request(`https://nilo.so${path}`, init), { ASSETS: assets });
+};
+
+describe('status codes', () => {
+  test('the committed route patterns match app/ (bun run --filter @nilo/app generate:routes)', () => {
+    expect(patterns).toEqual(appRoutePatterns());
   });
-  expect(result.status).toBe(404);
+
+  test('a screen of the app is a 200 kept out of search engines', async () => {
+    for (const path of [
+      '/p/abc',
+      '/db/abc',
+      '/settings',
+      '/settings/members',
+      '/trash',
+      '/notifications',
+      '/share/tok',
+      '/join/tok',
+      '/invite/tok',
+      '/form/tok',
+    ]) {
+      const result = await get(path);
+      expect([path, result.status]).toEqual([path, 200]);
+      expect(result.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+      expect(await result.text()).toBe(document);
+    }
+  });
+
+  test('an address with no screen is a 404 that still carries the app', async () => {
+    for (const path of ['/nope', '/workspace/page', '/p', '/settings/nope', '/pub']) {
+      const result = await get(path);
+      expect([path, result.status]).toEqual([path, 404]);
+      expect(result.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+      expect(result.headers.get('Cache-Control')).toBe('no-store');
+      expect(await result.text()).toBe(document);
+    }
+    const head = await get('/nope', { method: 'HEAD' });
+    expect(head.status).toBe(404);
+    expect(await head.text()).toBe('');
+  });
+
+  test('a missing file is a plain 404', async () => {
+    for (const path of ['/_expo/static/stale.js', '/llms-full.txt', '/.well-known/nothing']) {
+      const result = await get(path);
+      expect([path, result.status]).toEqual([path, 404]);
+      expect(result.headers.get('Content-Type')).toStartWith('text/plain');
+    }
+  });
 });
 
-test('SPA navigation keeps the index.html fallback', async () => {
-  const worker = (await import(entry)).default;
-  const result = await worker.fetch(new Request('https://example.com/workspace/page'), {
-    ASSETS: { fetch: async () => spaFallback() },
+describe('home page', () => {
+  test('carries its head, one h1 and enough words without script', async () => {
+    const result = await get('/');
+    const html = await result.text();
+    expect(result.status).toBe(200);
+    expect(result.headers.get('X-Robots-Tag')).toBeNull();
+    expect(result.headers.get('ETag')).toBeNull();
+    expect(html).toContain('<title>Nilo — Workspace for docs, databases, and AI</title>');
+    expect(html).toContain(
+      '<meta name="description" content="Nilo is your workspace for docs, databases, and AI.">',
+    );
+    expect(html).toContain('<link rel="canonical" href="https://nilo.so/">');
+    expect(html.match(/<h1>/g)).toHaveLength(1);
+    const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
+    const words = main
+      .replace(/<style>[\s\S]*?<\/style>/, '')
+      .replace(/<[^>]+>/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(words.length).toBeGreaterThanOrEqual(150);
+    const jsonLd = /<script type="application\/ld\+json">(.*?)<\/script>/.exec(html)?.[1];
+    expect(
+      JSON.parse(jsonLd ?? '')['@graph'].map((node: { '@type': string }) => node['@type']),
+    ).toEqual(['Organization', 'WebSite', 'SoftwareApplication']);
   });
-  expect(result.status).toBe(200);
-  expect(await result.text()).toBe('<html>app</html>');
+
+  test('a query string gets the canonical address and nothing else', async () => {
+    expect(await (await get('/?open=page')).text()).toBe(
+      document.replace('</head>', '<link rel="canonical" href="https://nilo.so/"></head>'),
+    );
+  });
+
+  test('is what the sitemap lists and robots.txt points to', async () => {
+    const file = (name: string) => Bun.file(`${import.meta.dir}/../apps/app/public/${name}`).text();
+    expect(await file('sitemap.xml')).toMatch(
+      /<loc>https:\/\/nilo\.so\/<\/loc>\s*<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/,
+    );
+    expect(await file('robots.txt')).toContain('Sitemap: https://nilo.so/sitemap.xml');
+  });
 });
 
 describe('published pages', () => {
-  const shell = () =>
-    new Response(
-      '<!doctype html><html><head><title>Nilo</title></head><body><div id="root"></div></body></html>',
-      { headers: { 'Content-Type': 'text/html' } },
-    );
   const page = (over: Record<string, unknown> = {}) => ({
     page: { id: 'p', title: 'Plan <b>2027</b>', cover: 'https://img.example/c.png' },
     blocks: [
@@ -87,21 +166,10 @@ describe('published pages', () => {
     const worker = (await import(entry)).default;
     return worker.fetch(new Request(`https://nilo.so${path}`), {
       API_URL: 'https://api.example.test',
-      ASSETS: { fetch: async () => shell() },
+      ASSETS: assets,
       ...env,
     });
   };
-
-  test('only adds the generic product preview to the bare root', async () => {
-    const root = await (await visit('/')).text();
-    expect(root).toContain(
-      '<meta property="og:image" content="https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa">',
-    );
-    expect(root).toContain('<meta name="twitter:card" content="summary_large_image">');
-    for (const route of ['/?open=page', '/workspace/page', '/embed/page']) {
-      expect(await (await visit(route)).text()).toBe(await shell().text());
-    }
-  });
 
   test('fills in the title, summary, card and text for readers without script', async () => {
     answer(200, page());

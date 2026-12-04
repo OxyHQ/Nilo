@@ -1,0 +1,22 @@
+# Nilo
+
+> Nilo is your workspace for docs, databases, and AI.
+
+Nilo is Oxy's cross-platform workspace for pages, blocks, typed databases,
+comments, sharing, and real-time collaboration.
+
+## What it does
+
+- Pages are made of blocks and stay the same for everyone who has them open.
+- A database has typed properties, and each of its rows is a page. Views lay out
+  the rows as a table, board, gallery, list, calendar, timeline, form or chart.
+- Pages can be commented on, shared with members or guests, and published to the
+  web.
+- AI actions improve, correct, resize, simplify, summarize or translate your own
+  text. Nothing changes until you choose to use the answer.
+- The pages you can open export as Markdown or HTML files.
+
+## Links
+
+- [Nilo](https://nilo.so/)
+- [Source code](https://github.com/OxyHQ/Nilo)
