@@ -7,13 +7,28 @@ User-agent: DotBot
 User-agent: BLEXBot
 Disallow: /
 
+# Crawlers that collect pages to train models.
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: Bytespider
+User-agent: meta-externalagent
+Disallow: /
+
+# Signed-in screens and token links. Published pages (/pub/) and shared pages
+# stay open: the Worker's X-Robots-Tag says which of them may be listed.
 User-agent: *
 Allow: /
 Allow: /share/
 Disallow: /db/
+Disallow: /form/
+Disallow: /invite/
+Disallow: /join/
 Disallow: /notifications
 Disallow: /p/
-Disallow: /settings/
+Disallow: /settings
 Disallow: /trash
 
 Sitemap: https://nilo.so/sitemap.xml

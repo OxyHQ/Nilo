@@ -1,18 +1,15 @@
 /**
- * Nilo web Worker -- SPA routing with proper MIME-type handling.
+ * Nilo web Worker -- serves the Expo web export: real pages, real files, real
+ * 404s.
  *
- * Moved here from `public/_worker.js` when the app left Cloudflare Pages for a
- * Worker. The behaviour it exists for is unchanged, and so is the reason:
- * `not_found_handling = "single-page-application"` serves index.html for ANY
- * miss, including a stale hashed bundle. A browser asked for `.js` and handed
- * `text/html` rejects it, so this returns a real 404 for asset extensions
- * instead.
+ * The export is one `index.html`, and the asset server answers a miss with a
+ * 404 (`not_found_handling = "none"`). What a miss means is decided here: an
+ * address the app has a screen for (`app-routes.generated.json`) is the app's
+ * page with a 200, any other address is the same page with a 404, and a missing
+ * file (a stale hashed bundle) is never answered with HTML.
  *
- * `run_worker_first = true` in wrangler.toml means this runs for every request
- * and passes it to `env.ASSETS`; it handles missing assets and social metadata
- * on public HTML routes. (That flag was set for the retired edge-activity observer; going
- * back to running only on a miss is a separate change.) `public/_headers` sets
- * the caching headers, and Workers static assets honours it.
+ * `run_worker_first = true` in wrangler.toml means this runs for every request.
+ * `public/_headers` sets the asset files' caching headers.
  *
  * It must keep running as a Worker script rather than becoming Pages Advanced
  * Mode again: `public/_worker.js` was only ever loaded by Pages.
@@ -26,32 +23,17 @@ import {
   inReadingOrder,
   isEntityId,
 } from '@oxy.so/nilo-contracts';
+import patterns from './app-routes.generated.json';
+import { CANONICAL, HOME_BODY, HOME_HEAD, HOME_TITLE } from './document.js';
+
+/** Expo Router's own matchers for `app/` (`scripts/generate-app-routes.mjs`). */
+const APP_ROUTES = patterns.map((pattern) => new RegExp(pattern));
 
 /** `/pub/<slug>` and `/pub/<slug>/<pageId>`: a published page and its subpages. */
 const PUBLISHED = /^\/pub\/([a-z0-9-]{1,120})(?:\/([^/]+))?\/?$/;
 
 const meta = (attribute, name, content) =>
   `<meta ${attribute}="${name}" content="${escapeHtml(content)}">`;
-const productImage = 'https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa';
-const productImageAlt = 'Two people pass a sheet of paper in front of the large orange Nilo logo.';
-const productDescription = 'Nilo is your workspace for docs, databases, and AI.';
-const productPreview = [
-  meta('property', 'og:type', 'website'),
-  meta('property', 'og:title', 'Nilo'),
-  meta('property', 'og:url', 'https://nilo.so/'),
-  meta('property', 'og:description', productDescription),
-  meta('property', 'og:image', productImage),
-  meta('property', 'og:image:type', 'image/jpeg'),
-  meta('property', 'og:image:width', '1200'),
-  meta('property', 'og:image:height', '630'),
-  meta('property', 'og:image:alt', productImageAlt),
-  meta('name', 'twitter:card', 'summary_large_image'),
-  meta('name', 'twitter:title', 'Nilo'),
-  meta('name', 'twitter:description', productDescription),
-  meta('name', 'twitter:image', productImage),
-  meta('name', 'twitter:image:alt', productImageAlt),
-].join('');
-
 /**
  * A published page as the API serves it to anyone, or null: no API origin
  * configured, an unpublished page, or no answer in time. Kept at the edge for
@@ -152,49 +134,71 @@ function getExtension(pathname) {
   return lastDot === -1 ? '' : pathname.slice(lastDot).toLowerCase();
 }
 
+/** The home page: the app's page with its head and, on the bare `/`, its words. */
+function withHomePage(response, url) {
+  const rewriter = new HTMLRewriter();
+  if (url.search) {
+    rewriter.on('head', { element: (head) => head.append(CANONICAL, { html: true }) });
+  } else {
+    rewriter
+      .on('title', { element: (el) => el.setInnerContent(HOME_TITLE) })
+      .on('head', { element: (head) => head.append(HOME_HEAD, { html: true }) })
+      .on('div#root', { element: (root) => root.prepend(HOME_BODY, { html: true }) });
+  }
+  return rewriter.transform(response);
+}
+
+/** A published page filled in for readers without script, or the app's page as it is. */
+async function withPublished(response, env, url, [, slug, pageId]) {
+  if (pageId !== undefined && !isEntityId(pageId)) return response;
+  const data = await readPublishedPage(env, slug, pageId);
+  return data ? withPublishedPage(response, data, url) : response;
+}
+
+/**
+ * The app's page at this address. Only the home page and published pages are
+ * for search engines. An address with no screen is a 404 that still carries the
+ * app, so it draws its own not-found screen.
+ */
+async function page(request, env, url) {
+  const shell = await env.ASSETS.fetch(new Request(new URL('/', url)));
+  if (!shell.ok) return shell;
+
+  const found = APP_ROUTES.some((route) => route.test(url.pathname));
+  const published = PUBLISHED.exec(url.pathname);
+  const headers = new Headers(shell.headers);
+  // The asset's validators describe the file, not what is written into it here.
+  headers.delete('etag');
+  headers.delete('content-length');
+  if (!found) headers.set('Cache-Control', 'no-store');
+  if (url.pathname !== '/' && !published) headers.set('X-Robots-Tag', 'noindex, nofollow');
+
+  let response = new Response(shell.body, { status: found ? 200 : 404, headers });
+  if (url.pathname === '/') response = withHomePage(response, url);
+  else if (published) response = await withPublished(response, env, url, published);
+  return request.method === 'HEAD' ? new Response(null, response) : response;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const pathname = url.pathname;
-    const extension = getExtension(pathname);
+    const isRead = request.method === 'GET' || request.method === 'HEAD';
+    if (isRead && url.pathname === '/') return page(request, env, url);
 
-    // Try the asset pipeline first.
-    const assetResponse = await env.ASSETS.fetch(request);
-    const contentType = assetResponse.headers.get('content-type') || '';
+    const response = await env.ASSETS.fetch(request);
+    if (!isRead || response.status !== 404) return response;
 
-    // Detect when the platform returns an HTML fallback for a static-asset URL.
-    // If the URL has a known static extension but the response is HTML, the
-    // actual file doesn't exist (e.g., stale hashed bundle from a previous
-    // deploy). Return a clean 404 instead of HTML with the wrong MIME type.
-    if (STATIC_EXTENSIONS.has(extension) && contentType.includes('text/html')) {
-      return new Response('Not Found', { status: 404 });
-    }
-
-    // A published page: the app's page, filled in for readers without script.
-    const published = PUBLISHED.exec(pathname);
+    // A file this deploy does not have (an old tab asking for the last
+    // release's bundle) says so, never with HTML.
     if (
-      published &&
-      contentType.includes('text/html') &&
-      (published[2] === undefined || isEntityId(published[2]))
+      STATIC_EXTENSIONS.has(getExtension(url.pathname)) ||
+      url.pathname.startsWith('/.well-known/')
     ) {
-      const data = await readPublishedPage(env, published[1], published[2]);
-      if (data) return withPublishedPage(assetResponse, data, url);
+      return new Response('Not Found', {
+        status: 404,
+        headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     }
-
-    if (
-      request.method === 'GET' &&
-      pathname === '/' &&
-      !url.search &&
-      assetResponse.ok &&
-      contentType.includes('text/html')
-    ) {
-      return new HTMLRewriter()
-        .on('head', { element: (head) => head.append(productPreview, { html: true }) })
-        .transform(assetResponse);
-    }
-
-    // For non-asset paths (SPA navigation routes), the platform's index.html
-    // fallback is correct behavior. Return the response as-is.
-    return assetResponse;
+    return page(request, env, url);
   },
 };

@@ -49,18 +49,10 @@ describe('the checked-in public surfaces describe routes that exist', () => {
     expect(notificationSetup).not.toContain("socket.emit('subscribe-notifications'");
   });
 
-  it('generates a sitemap containing only Nilo routes that are present', () => {
-    const generator = readFileSync(
-      resolve(REPOSITORY_ROOT, 'apps/app/scripts/generate-sitemap.ts'),
-      'utf8',
-    );
-    const generatedRoutes = [...generator.matchAll(/\bloc:\s*['"]([^'"]+)['"]/g)].map(
-      (match) => match[1],
-    );
+  it('lists in the sitemap only Nilo routes that are present', () => {
     const sitemap = readFileSync(resolve(REPOSITORY_ROOT, 'apps/app/public/sitemap.xml'), 'utf8');
     const sitemapUrls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
 
-    expect(generatedRoutes).toEqual(['/']);
     expect(sitemapUrls).toEqual(['https://nilo.so/']);
   });
 
