@@ -23,15 +23,17 @@ const memoryFields = {
   title: {
     type: 'string',
     minLength: 1,
-    maxLength: 120,
-    description: 'A short label, at most 15 words. Example: "Prefers Postgres over Mongo".',
+    maxLength: 300,
+    description:
+      'A short label, at most 15 words (120 characters). Longer titles are rejected. Example: "Prefers Postgres over Mongo".',
   },
   /** @deprecated Use `title` instead. Accepts the same value; `title` wins when both are given. */
   name: {
     type: 'string',
     minLength: 1,
-    maxLength: 255,
-    description: 'Deprecated alias for `title`. A memory must also have a non-empty `detail`.',
+    maxLength: 300,
+    description:
+      'Deprecated alias for `title`. A memory must also have a non-empty `detail`. Title max 120 chars.',
   },
   detail: {
     type: 'string',
@@ -110,7 +112,7 @@ const memoryOutput = {
 export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
   schemaVersion: '1',
   appId: 'nilo-memories',
-  version: '1.2.0',
+  version: '1.2.1',
   audience: 'oxy-nilo-api',
   internalBaseUrl: 'https://api.nilo.so',
   externalMcp: { resource: 'https://mcp.memory.nilo.so' },
@@ -155,7 +157,7 @@ export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
         name: 'remember',
         description:
           'Save one durable fact about the person (a preference, a decision, a project detail). Save atomic facts, not conversations. Saying the same fact again refreshes it instead of duplicating it. Never save secrets or credentials.\n\n' +
-          'title must be a short label (at most 15 words); put the full fact with date, reason, who decided, and sources in detail. Example title: "Prefers Postgres over Mongo". Example detail: "Decided Oct 2026 after benchmarking by the perf team; Postgres handles our JSONB workloads 3x better (source: internal perf report)."',
+          'title must be a short label (at most 15 words, 120 characters); put the full fact with date, reason, who decided, and sources in detail. Example title: "Prefers Postgres over Mongo". Example detail: "Decided Oct 2026 after benchmarking by the perf team; Postgres handles our JSONB workloads 3x better (source: internal perf report)."',
         inputSchema: {
           type: 'object',
           properties: {

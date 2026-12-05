@@ -138,7 +138,7 @@ const rows = rowNames.map((title, index) => ({
   createdAt: date,
   updatedAt: date,
 }));
-let empty = false;
+const empty = false;
 const report = {
   sourceSha: execFileSync('git', ['-C', consumer, 'rev-parse', 'HEAD'], {
     encoding: 'utf8',
