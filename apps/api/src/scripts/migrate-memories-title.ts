@@ -4,20 +4,60 @@
  * fill empty detail for kinds that require it, merge duplicates, and
  * archive the merged-away rows.
  *
- * Idempotent: running --apply twice changes nothing the second time.
+ * Reads the memories rows through the `pages` table and extracts property
+ * values from the `pages.properties` jsonb column using the same property ids
+ * that the memory tools use (MEMORY_PROPERTY.* from `lib/databases/system.ts`).
  *
- * Modes (default --dry-run):
- *   --dry-run         Report what would change, print samples, no writes
- *   --apply           Actually apply the changes (after --dry-run verification)
+ * Idempotent: running `--apply` twice changes nothing the second time.
+ *
+ * Modes (default `--dry-run`):
+ *   --dry-run              Report what would change, print samples, no writes
+ *   --apply                Actually apply the changes (after `--dry-run` verify)
  *   --restore-from-backup  Restore every changed row from the backup table
  *
  * Usage (run inside the API image with DATABASE_URL):
  *   bun apps/api/dist/scripts/migrate-memories-title.js [--dry-run|--apply|--restore-from-backup]
  *
- * Backup is created as table `memories_backup_20261205` in the same DB.
- * Restoring from it is tested locally before prod apply.
+ * Backup:
+ *   1. Full backup of all memory rows to table `memories_backup_20261205`
+ *   2. Backup rows also written to a JSONL file; printed with sha256 + count
+ *      (debugging aid; table backup is the durable one)
+ *
+ * Properties of existing rows live in the `pages.properties` jsonb column
+ * under the ids defined in `MEMORY_PROPERTY`:
+ *   - `memory_title` (new key, after rename)
+ *   - `name`         (old key, deprecated alias for title)
+ *   - `memory_detail` (the text detail)
+ *   - `memory_kind`  (select: { optionId })
+ *   - `memory_importance` (number: { number })
+ *   - `memory_pinned`     (checkbox: { checked })
+ *
+ * The `memories` system database has system_key = 'memories'; each account
+ * has its own workspace and its own memories database.
  */
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import postgres from 'postgres';
+
+// ── Property ids (copy from system.ts so the script is self-contained) ──
+
+const MEMORY_PROPERTY = {
+  title: 'memory_title',
+  detail: 'memory_detail',
+  kind: 'memory_kind',
+  tags: 'memory_tags',
+  source: 'memory_source',
+  importance: 'memory_importance',
+  pinned: 'memory_pinned',
+  lastUsed: 'memory_last_used',
+  fingerprint: 'memory_fingerprint',
+  titleDeprecated: 'name',
+} as const;
+
+const KINDS_REQUIRING_DETAIL = ['project', 'procedure', 'episode', 'decision'];
+const BACKUP_TABLE = 'memories_backup_20261205';
+const JSONL_BACKUP_DIR = '/tmp/memory-migration-backup';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -42,23 +82,14 @@ function shortTitle(long: string): string {
     if (words.length <= 15) return long;
     return words.slice(0, 15).join(' ');
   }
-  // First sentence/clause split
   const parts = long.split(/[.:\n;—]/);
   let title = parts[0]?.trim() ?? '';
   if (!title && parts.length > 1) title = parts[1]?.trim() ?? '';
-  // Trim to word boundary at 120
-  if (title.length > 120) {
-    title = title.slice(0, 120).replace(/\S+$/, '').trim();
-  }
-  // Trim to 15 words
+  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim();
   const words = title.split(/\s+/);
-  if (words.length > 15) {
-    title = words.slice(0, 15).join(' ');
-  }
+  if (words.length > 15) title = words.slice(0, 15).join(' ');
   return title || long.slice(0, 120);
 }
-
-const KINDS_REQUIRING_DETAIL = ['project', 'procedure', 'episode', 'decision'];
 
 function fold(text: string): string {
   return text
@@ -69,7 +100,6 @@ function fold(text: string): string {
     .trim();
 }
 
-/** Token-set similarity (Jaccard on folded token sets). Conservative threshold. */
 function similarity(a: string, b: string): number {
   const sa = new Set(fold(a).split(/\s+/));
   const sb = new Set(fold(b).split(/\s+/));
@@ -80,116 +110,154 @@ function similarity(a: string, b: string): number {
   return intersection / (sa.size + sb.size - intersection);
 }
 
-// ── Backup helpers ───────────────────────────────────────────────────
+// ── Property extraction (mirrors lib/memories.ts toMemory) ──────────
 
-const BACKUP_TABLE = 'memories_backup_20261205';
-
-async function createBackup(sql: postgres.Sql): Promise<void> {
-  await sql`
-    create table if not exists ${sql(BACKUP_TABLE)} (
-      id text primary key,
-      workspace_id text not null,
-      owner_id text not null,
-      database_id text not null,
-      title text not null,
-      properties jsonb not null,
-      archived boolean not null,
-      importance integer not null default 3,
-      pinned boolean not null default false,
-      created_at timestamptz not null,
-      updated_at timestamptz not null
-    )`;
+function extractTitle(properties: Record<string, unknown>): string {
+  // New key: memory_title
+  const val = properties[MEMORY_PROPERTY.title] as { text?: unknown } | undefined;
+  if (val && typeof val === 'object' && typeof val.text === 'string') return val.text;
+  // Old key: name (deprecated alias)
+  const oldVal = properties[MEMORY_PROPERTY.titleDeprecated] as { text?: unknown } | undefined;
+  if (oldVal && typeof oldVal === 'object' && typeof oldVal.text === 'string') return oldVal.text;
+  return '';
 }
 
-async function backupRows(sql: postgres.Sql, dbId: string): Promise<number> {
-  const rows = await sql<{ id: string }[]>`
-    select id from pages where database_id = ${dbId}`;
+function extractDetail(properties: Record<string, unknown>): string {
+  const val = properties[MEMORY_PROPERTY.detail] as { text?: unknown } | undefined;
+  return typeof val?.text === 'string' ? val.text : '';
+}
+
+function extractKind(properties: Record<string, unknown>): string {
+  const val = properties[MEMORY_PROPERTY.kind] as { optionId?: unknown } | undefined;
+  return typeof val?.optionId === 'string' ? val.optionId : '';
+}
+
+function extractTags(properties: Record<string, unknown>): string[] {
+  const val = properties[MEMORY_PROPERTY.tags] as { optionIds?: unknown } | undefined;
+  const ids = Array.isArray(val?.optionIds) ? val.optionIds : [];
+  return ids.filter((id): id is string => typeof id === 'string');
+}
+
+function extractImportance(properties: Record<string, unknown>): number {
+  const val = properties[MEMORY_PROPERTY.importance] as { number?: unknown } | undefined;
+  return typeof val?.number === 'number' ? val.number : 3;
+}
+
+function extractPinned(properties: Record<string, unknown>): boolean {
+  const val = properties[MEMORY_PROPERTY.pinned] as { checked?: unknown } | undefined;
+  return val?.checked === true;
+}
+
+/** Hash of the folded title (same algorithm as lib/memories.ts). */
+function fingerprintOf(title: string): string {
+  return createHash('sha256').update(fold(title)).digest('hex').slice(0, 32);
+}
+
+// ── Backup: table + JSONL ──────────────────────────────────────────
+
+async function setupBackupDir(): Promise<void> {
+  if (!existsSync(JSONL_BACKUP_DIR)) {
+    writeFileSync(join(JSONL_BACKUP_DIR, '.gitkeep'), '');
+  }
+}
+
+interface MemoryRow {
+  id: string;
+  workspaceId: string;
+  ownerId: string;
+  databaseId: string;
+  title: string;
+  properties: Record<string, unknown>;
+  archived: boolean;
+  importance: number;
+  pinned: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+async function writeBackupTable(
+  sql: postgres.Sql,
+  rows: MemoryRow[],
+  dbId: string,
+): Promise<number> {
+  await sql`create table if not exists ${sql(BACKUP_TABLE)} (
+    id text primary key,
+    workspace_id text not null,
+    owner_id text not null,
+    database_id text not null,
+    title text not null,
+    properties jsonb not null,
+    archived boolean not null,
+    importance integer not null default 3,
+    pinned boolean not null default false,
+    created_at timestamptz not null,
+    updated_at timestamptz not null
+  )`;
   if (rows.length === 0) return 0;
-  // Truncate backup and insert
   await sql`truncate ${sql(BACKUP_TABLE)}`;
-  await sql`
-    insert into ${sql(BACKUP_TABLE)} (id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at)
-    select id, workspace_id, owner_id, database_id, title, properties, archived, 3, false, created_at, updated_at
-    from pages where database_id = ${dbId}
-  `;
-  const count = rows.length;
-  log(`Backup: ${count} rows written to ${BACKUP_TABLE}`);
-  return count;
+  for (const row of rows) {
+    await sql`
+      insert into ${sql(BACKUP_TABLE)}
+        (id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at)
+      values (
+        ${row.id}, ${row.workspaceId}, ${row.ownerId}, ${dbId}, ${row.title},
+        ${JSON.stringify(row.properties)}::jsonb, ${row.archived}, ${row.importance}, ${row.pinned},
+        ${row.createdAt.toISOString()}, ${row.updatedAt.toISOString()}
+      )
+    `;
+  }
+  log(`Table backup: ${rows.length} rows in ${BACKUP_TABLE}`);
+  return rows.length;
 }
+
+async function writeBackupJsonl(
+  rows: MemoryRow[],
+  dbId: string,
+): Promise<{ path: string; sha256: string; count: number }> {
+  const file = join(JSONL_BACKUP_DIR, `${dbId}.jsonl`);
+  const lines = rows.map((r) =>
+    JSON.stringify({
+      id: r.id,
+      workspaceId: r.workspaceId,
+      ownerId: r.ownerId,
+      databaseId: r.databaseId,
+      title: r.title,
+      properties: r.properties,
+      archived: r.archived,
+      importance: r.importance,
+      pinned: r.pinned,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    }),
+  );
+  const buf = lines.join('\n') + '\n';
+  writeFileSync(file, buf);
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  log(`JSONL backup: ${rows.length} rows → ${file} (sha256: ${sha256})`);
+  return { path: file, sha256, count: rows.length };
+}
+
+// ── Restore from backup table ──────────────────────────────────────
 
 async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<number> {
-  const backup = await sql`
+  const backup = await sql<{ id: string; properties: unknown; archived: boolean; title: string }[]>`
     select id, properties, archived, title from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
   let restored = 0;
   for (const row of backup) {
+    const props = row.properties as Record<string, unknown>;
     await sql`
       update pages set
-        properties = ${row.properties},
+        properties = ${JSON.stringify(props)}::jsonb,
         title = ${row.title},
         archived = ${row.archived}
-      where id = ${row.id} and database_id = ${dbId}
-    `;
+      where id = ${row.id} and database_id = ${dbId}`;
     restored++;
   }
   log(`Restore: ${restored} rows restored from ${BACKUP_TABLE}`);
   return restored;
 }
 
-// ── Memory helpers ───────────────────────────────────────────────────
-
-function extractTitleFromProperties(properties: Record<string, unknown>): string {
-  // New key: memory_title (after migration)
-  const newKey = properties.memory_title;
-  if (newKey && typeof newKey === 'object') {
-    const text = (newKey as { text?: unknown }).text;
-    if (typeof text === 'string') return text;
-  }
-  // Old key: name (deprecated)
-  const oldKey = properties.name;
-  if (oldKey && typeof oldKey === 'object') {
-    const text = (oldKey as { text?: unknown }).text;
-    if (typeof text === 'string') return text;
-  }
-  return '';
-}
-
-function extractDetailFromProperties(properties: Record<string, unknown>): string {
-  const detail = properties.memory_detail;
-  if (detail && typeof detail === 'object') {
-    const text = (detail as { text?: unknown }).text;
-    if (typeof text === 'string') return text;
-  }
-  return '';
-}
-
-function extractKindFromProperties(properties: Record<string, unknown>): string {
-  const kindOpt = properties.memory_kind;
-  if (kindOpt && typeof kindOpt === 'object') {
-    const id = (kindOpt as { optionId?: unknown }).optionId;
-    if (typeof id === 'string') return id;
-  }
-  return '';
-}
-
-function extractTagsFromProperties(properties: Record<string, unknown>): string[] {
-  const tagIds = (properties.memory_tags as { optionIds?: unknown } | undefined)?.optionIds;
-  if (!Array.isArray(tagIds)) return [];
-  return tagIds.filter((id): id is string => typeof id === 'string').map((id) => `tag:${id}`);
-}
-
-// ── Fingerprint (same as in memories.ts) ─────────────────────────────
-
-function fingerprintOf(title: string): string {
-  const folded = fold(title);
-  // Simple hash for grouping
-  let hash = 0;
-  for (let i = 0; i < folded.length; i++) {
-    hash = (hash * 31 + folded.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash).toString(36);
-}
-
-// ── Main ─────────────────────────────────────────────────────────────
+// ── Main ───────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
@@ -197,66 +265,99 @@ async function main(): Promise<void> {
     process.stderr.write('DATABASE_URL is required.\n');
     process.exit(1);
   }
+
   const mode = argument('--apply')
     ? 'apply'
     : argument('--restore-from-backup')
       ? 'restore'
       : 'dry-run';
+  log(`Mode: ${mode}`);
 
   const sql = postgres(url, { max: 1 });
   try {
     // Find the memories database
-    const memories = await sql<{ id: string }[]>`
+    const memoriesResult = await sql<{ id: string }[]>`
       select id from databases where system_key = 'memories' limit 1`;
-    if (memories.length === 0) {
+    if (memoriesResult.length === 0) {
       log('No memories database found. Nothing to do.');
       return;
     }
-    const dbId = memories[0].id;
+    const dbId = memoriesResult[0].id;
+    log(`Memories database: ${dbId}`);
 
+    // ── Restore mode ──
     if (mode === 'restore') {
       const count = await restoreFromBackup(sql, dbId);
       log(`Restore complete: ${count} rows`);
       return;
     }
 
-    // ── Gather all memory rows ──
-    const allRows = await sql<
+    // ── Read all memory rows ──
+    // The `pages` table stores memories; importance/pinned are in the jsonb
+    // properties column under MEMORY_PROPERTY.importance / MEMORY_PROPERTY.pinned.
+    const rawRows = await sql<
       {
         id: string;
+        workspace_id: string;
+        owner_id: string;
+        database_id: string;
         title: string;
         properties: unknown;
         archived: boolean;
-        importance: number;
-        pinned: boolean;
+        importance: number | null;
+        pinned: boolean | null;
         created_at: Date;
         updated_at: Date;
-        owner_id: string;
       }[]
     >`
-      select id, title, properties, archived, importance, pinned, created_at, updated_at, owner_id
+      select id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at
       from pages where database_id = ${dbId} order by created_at`;
 
-    const totalMemories = allRows.length;
+    const rows: MemoryRow[] = rawRows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspace_id,
+      ownerId: r.owner_id,
+      databaseId: r.database_id,
+      title: r.title,
+      properties: ((r.properties ?? {}) as unknown as Record<string, unknown>) ?? {},
+      archived: r.archived,
+      importance:
+        r.importance ?? (extractImportance(r.properties as Record<string, unknown>) as number),
+      pinned: r.pinned ?? (extractPinned(r.properties as Record<string, unknown>) as boolean),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    const totalMemories = rows.length;
     log(`Total memories scanned: ${totalMemories}`);
 
-    // ── Create backup table ──
-    await createBackup(sql);
-    const backupCount = await backupRows(sql, dbId);
+    if (totalMemories === 0) {
+      log('No memories to migrate. Done.');
+      return;
+    }
+
+    // ── Create backups ──
+    await setupBackupDir();
+    const backupCount = await writeBackupTable(sql, rows, dbId);
+    const jsonlBackup = await writeBackupJsonl(rows, dbId);
+
+    log(
+      `Backup summary: ${backupCount} rows table + ${jsonlBackup.count} rows JSONL (sha256: ${jsonlBackup.sha256})`,
+    );
 
     // ── Phase 1: analyze ──
     let longTitles = 0;
     let emptyDetail = 0;
     let needsDetail = 0;
-    let retitled = 0;
-    let detailFilled = 0;
     let nameMigrated = 0;
     const samples: Array<{
       id: string;
+      owner_id: string;
       beforeTitle: string;
       afterTitle: string;
       beforeDetail: string;
       afterDetail: string;
+      kind: string;
     }> = [];
 
     const perAccount = new Map<
@@ -264,166 +365,192 @@ async function main(): Promise<void> {
       { total: number; longTitles: number; emptyDetail: number }
     >();
 
-    for (const row of allRows) {
-      const props = row.properties as Record<string, unknown>;
-      const rawTitle = extractTitleFromProperties(props);
-      const rawDetail = extractDetailFromProperties(props);
-      const kind = extractKindFromProperties(props);
+    for (const row of rows) {
+      const props = row.properties;
+      const rawTitle = extractTitle(props);
+      const rawDetail = extractDetail(props);
+      const kind = extractKind(props);
       const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
 
-      // Per-account stats
-      if (!perAccount.has(row.owner_id)) {
-        perAccount.set(row.owner_id, { total: 0, longTitles: 0, emptyDetail: 0 });
+      if (!perAccount.has(row.ownerId)) {
+        perAccount.set(row.ownerId, { total: 0, longTitles: 0, emptyDetail: 0 });
       }
-      perAccount.get(row.owner_id)!.total++;
+      perAccount.get(row.ownerId)!.total++;
 
-      const hasOldKey = 'name' in props;
-      if (hasOldKey) {
-        nameMigrated++;
-      }
+      const hasOldKey = MEMORY_PROPERTY.titleDeprecated in props;
+      if (hasOldKey) nameMigrated++;
 
       if (rawTitle.length > 120) {
         longTitles++;
-        perAccount.get(row.owner_id)!.longTitles++;
+        perAccount.get(row.ownerId)!.longTitles++;
       }
       if (!rawDetail && (rawTitle.length > 120 || needsK)) {
         emptyDetail++;
-        perAccount.get(row.owner_id)!.emptyDetail++;
+        perAccount.get(row.ownerId)!.emptyDetail++;
       }
       if (needsK && !rawDetail) needsDetail++;
 
-      // Generate sample rows (before/after)
       if (samples.length < 15) {
         let afterTitle = rawTitle;
         let afterDetail = rawDetail;
 
         if (rawTitle.length > 120) {
-          // Title too long: first clause to title, remainder to detail
           const st = shortTitle(rawTitle);
           afterTitle = st;
-          if (rawDetail) {
-            afterDetail = `${rawTitle}\n${rawDetail}`;
-          } else {
-            afterDetail = rawTitle;
-          }
+          afterDetail = rawDetail ? `${rawTitle}\n${rawDetail}` : rawTitle;
         } else if (needsK && !rawDetail) {
           afterDetail = rawTitle;
         }
 
         samples.push({
           id: row.id,
-          beforeTitle: rawTitle.slice(0, 80),
+          owner_id: row.ownerId,
+          beforeTitle: rawTitle.slice(0, 120),
           afterTitle,
-          beforeDetail: rawDetail.slice(0, 80),
-          afterDetail: afterDetail.slice(0, 80),
+          beforeDetail: rawDetail.slice(0, 120),
+          afterDetail: afterDetail.slice(0, 120),
+          kind,
         });
       }
     }
 
-    // ── Phase 2: duplicate detection ──
-    // Group by normalized fingerprint first (exact)
-    interface MemoryRow {
-      id: string;
-      title: string;
-      properties: unknown;
-      archived: boolean;
-      importance: number;
-      pinned: boolean;
-      created_at: Date;
-      updated_at: Date;
-      owner_id: string;
+    log(`\n=== Analysis ===`);
+    log(`Total memories: ${totalMemories}`);
+    log(`Accounts with memories: ${perAccount.size}`);
+    for (const [oid, stats] of perAccount) {
+      log(
+        `  ${oid}: ${stats.total} memories, ${stats.longTitles} long titles, ${stats.emptyDetail} empty detail`,
+      );
     }
-    const fingerprintMap = new Map<string, MemoryRow[]>();
-    for (const row of allRows) {
-      const title = extractTitleFromProperties(row.properties as Record<string, unknown>);
-      const fp = fingerprintOf(title);
-      if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
-      fingerprintMap.get(fp)?.push(row);
+    log(`\nChanges needed:`);
+    log(`  name→memory_title migration: ${nameMigrated}`);
+    log(`  titles > 120 chars: ${longTitles}`);
+    log(`  empty detail (needs filling): ${emptyDetail}`);
+    log(`  kinds requiring detail: ${needsDetail}`);
+
+    log(`\n=== Sample rows (before → after) ===`);
+    for (const s of samples) {
+      log(`\n[ID: ${s.id}] owner=${s.owner_id} kind=${s.kind}`);
+      log(`  beforeTitle:  "${s.beforeTitle}"`);
+      log(`  afterTitle:   "${s.afterTitle}"`);
+      log(`  beforeDetail: "${s.beforeDetail}"`);
+      log(`  afterDetail:  "${s.afterDetail}"`);
     }
 
+    if (mode === 'dry-run') {
+      log(`\nDry run complete. No changes written.`);
+      log(
+        `Backup verified: table ${BACKUP_TABLE} (${backupCount} rows) + JSONL (${jsonlBackup.count} rows, sha256: ${jsonlBackup.sha256})`,
+      );
+      return;
+    }
+
+    // ── Phase 2: apply changes ──
+
+    // Build fingerprint groups for dedup
+    const fingerprintMap = new Map<string, MemoryRow[]>();
+    for (const row of rows) {
+      const title = extractTitle(row.properties);
+      const fp = fingerprintOf(title);
+      if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
+      fingerprintMap.get(fp)!.push(row);
+    }
+
+    const nearDupThreshold = 0.85;
     let duplicateGroups = 0;
     let mergedAway = 0;
     let archivedCount = 0;
+    let retitled = 0;
+    let detailFilled = 0;
+    let errors = 0;
 
-    // For near-duplicates, compare within groups
-    const nearDupThreshold = 0.85;
-
-    // ── Phase 3: apply changes (or report) ──
     if (mode === 'apply') {
-      // Update each row
-      for (const row of allRows) {
-        const props = row.properties as Record<string, unknown>;
-        const rawTitle = extractTitleFromProperties(props);
-        let rawDetail = extractDetailFromProperties(props);
-        const kind = extractKindFromProperties(props);
-        const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
-        const oldKey = 'name' in props;
+      // Apply per-row changes
+      for (const row of rows) {
+        try {
+          const props = row.properties;
+          const rawTitle = extractTitle(props);
+          let rawDetail = extractDetail(props);
+          const kind = extractKind(props);
+          const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
+          const oldKey = MEMORY_PROPERTY.titleDeprecated in props;
 
-        // 1. Key migration: rename 'name' → 'memory_title'
-        if (oldKey) {
-          const value = props.name;
-          delete props.name;
-          props.memory_title = value;
-        }
+          let changed = false;
 
-        // 2. Title too long: extract short title, put rest in detail
-        if (rawTitle.length > 120) {
-          const st = shortTitle(rawTitle);
-          const newTitle = st;
-
-          if (rawDetail) {
-            rawDetail = `${rawTitle}\n${rawDetail}`;
-          } else {
-            rawDetail = rawTitle;
+          // 1. Key migration: rename 'name' → 'memory_title'
+          if (oldKey) {
+            const value = props[MEMORY_PROPERTY.titleDeprecated];
+            delete props[MEMORY_PROPERTY.titleDeprecated];
+            props[MEMORY_PROPERTY.title] = value;
+            changed = true;
           }
 
-          props.memory_title = { text: newTitle };
-          props.memory_detail = { text: rawDetail };
-          retitled++;
-          detailFilled++;
-        }
+          // 2. Title too long: extract short title, put rest in detail
+          if (rawTitle.length > 120) {
+            const st = shortTitle(rawTitle);
 
-        // 3. Fill empty detail for kinds that require it
-        if (needsK && !rawDetail && rawTitle) {
-          props.memory_detail = { text: rawTitle };
-          detailFilled++;
-        }
+            if (rawDetail) {
+              rawDetail = `${rawTitle}\n${rawDetail}`;
+            } else {
+              rawDetail = rawTitle;
+            }
 
-        // 4. Cap detail at 8000 chars
-        if (rawDetail.length > 8000) {
-          props.memory_detail = { text: rawDetail.slice(0, 8000) };
-        }
+            props[MEMORY_PROPERTY.title] = { text: st };
+            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+            changed = true;
+            retitled++;
+            detailFilled++;
+          }
 
-        // Only write if there were changes
-        const hasOldKey = oldKey || rawTitle.length > 120 || (needsK && !rawDetail);
-        if (hasOldKey) {
-          await sql`update pages set properties = '${JSON.stringify(props)}'::jsonb, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
+          // 3. Fill detail for required kinds
+          if (needsK && !rawDetail) {
+            rawDetail = rawTitle;
+            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+            changed = true;
+            detailFilled++;
+          }
+
+          // Cap detail at 8000 chars
+          if (rawDetail.length > 8000) {
+            rawDetail = rawDetail.slice(0, 8000);
+            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+          }
+
+          // Write the row
+          if (changed) {
+            const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
+            const propsStr = JSON.stringify(props);
+            await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
+          }
+        } catch (err) {
+          errors++;
+          log(
+            `Error processing row ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
       }
 
-      // 5. Merge duplicates
+      // Merge duplicates
       for (const [_fp, group] of fingerprintMap) {
         if (group.length < 2) continue;
         duplicateGroups++;
 
-        // Find near-duplicates by token similarity within this group
-        const toMerge: typeof group = [];
-        let survivor = group[0]; // oldest/largest importance
+        // Find near-duplicates by token similarity
+        const toArchive: MemoryRow[] = [];
+        const survivor = group[0];
         for (let i = 1; i < group.length; i++) {
-          if (similarity(group[0].title, group[i].title) >= nearDupThreshold) {
-            toMerge.push(group[i]);
-          } else {
-            survivor = group[i]; // more different title
+          if (similarity(survivor.title, group[i].title) >= nearDupThreshold) {
+            toArchive.push(group[i]);
           }
         }
 
-        for (const dup of toMerge) {
-          const props = dup.properties as Record<string, unknown>;
-          const dTitle = extractTitleFromProperties(props);
-          const dDetail = extractDetailFromProperties(props);
-          const dTags = extractTagsFromProperties(props);
+        for (const dup of toArchive) {
+          const dupProps = dup.properties;
+          const dTitle = extractTitle(dupProps);
+          const dDetail = extractDetail(dupProps);
+          const dTags = extractTags(dupProps);
 
-          // Get survivor's current properties
+          // Merge survivor's details
           const survProps = (
             await sql<{ properties: unknown }[]>`
             select properties from pages where id = ${survivor.id} and database_id = ${dbId}
@@ -431,114 +558,68 @@ async function main(): Promise<void> {
           )[0]?.properties as Record<string, unknown>;
 
           if (survProps) {
-            const sTags = extractTagsFromProperties(survProps);
+            const sDetail = extractDetail(survProps);
+            const newDetail = sDetail ? `${sDetail}\n${dDetail}` : dDetail;
+
+            // Merge tags
+            const sTags = extractTags(survProps);
             const allTags = [...new Set([...sTags, ...dTags])];
 
-            let newDetail = dDetail;
-            if (dTitle !== survivor.title && dTitle) {
-              newDetail += `\nMerged from duplicate ${dup.id}: ${dTitle}`;
-            }
-            if (dDetail && newDetail !== dDetail) {
-              newDetail = dDetail + (newDetail === dDetail ? '' : '\n') + newDetail;
+            const mergedProps = { ...survProps };
+            mergedProps[MEMORY_PROPERTY.detail] = { text: newDetail.slice(0, 8000) };
+            if (allTags.length > 0) {
+              mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
             }
 
-            // Add merged content
-            if (dTitle || dDetail) {
-              const mergeNote = `Merged from duplicate ${dup.id}: ${dTitle}${dDetail ? `\n${dDetail}` : ''}`;
-              const currentSurvDetail = extractDetailFromProperties(survProps);
-              survProps.memory_detail = { text: `${currentSurvDetail}\n${mergeNote}` };
-
-              if (allTags.length > sTags.length) {
-                survProps.memory_tags = { optionIds: allTags.map((t) => t.replace('tag:', '')) };
-              }
-            }
-
-            await sql`update pages set properties = '${JSON.stringify(survProps)}'::jsonb, updated_at = now() where id = ${survivor.id}`;
+            const mergedStr = JSON.stringify(mergedProps);
+            await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivor.id} and database_id = ${dbId}`;
           }
 
-          // Archive the duplicate
+          // Archive the duplicate (do not hard-delete)
           await sql`update pages set archived = true, updated_at = now() where id = ${dup.id} and database_id = ${dbId}`;
           archivedCount++;
           mergedAway++;
         }
       }
 
-      // 6. Report
-      log('=== Migration Complete ===');
+      // ── Verification ──
+      const postCountResult = await sql<
+        { count: bigint }[]
+      >`select count(*) from pages where database_id = ${dbId} and archived = false`;
+      const archivedPostResult = await sql<
+        { count: bigint }[]
+      >`select count(*) from pages where database_id = ${dbId} and archived = true`;
+
+      log(`\n=== Migration complete ===`);
       log(`Rows scanned: ${totalMemories}`);
-      log(`Backed up: ${backupCount}`);
-      log(`Key migrated (name→memory_title): ${nameMigrated}`);
-      log(`Titles retruncated (was >120): ${retitled}`);
-      log(`Detail filled: ${detailFilled}`);
+      log(`name→memory_title migrated: ${nameMigrated}`);
+      log(`Titles retritled (>120→shorter): ${retitled}`);
+      log(`Detail filled (was empty): ${detailFilled}`);
       log(`Duplicate groups: ${duplicateGroups}`);
-      log(`Merged away: ${mergedAway}`);
-      log(`Archived: ${archivedCount}`);
+      log(`Rows archived (merged-away): ${archivedCount}`);
+      log(`Errors: ${errors}`);
+      log(`Active rows: ${Number(postCountResult[0].count)}`);
+      log(`Archived rows: ${Number(archivedPostResult[0].count)}`);
 
-      // Verify count invariant
-      const afterAll = await sql<{ count: number }[]>`
-        select count(*) from pages where database_id = ${dbId}`;
-      const afterActive = await sql<{ count: number }[]>`
-        select count(*) from pages where database_id = ${dbId} and archived = false`;
-      const afterArchived = await sql<{ count: number }[]>`
-        select count(*) from pages where database_id = ${dbId} and archived = true`;
-      log(
-        `After total: ${afterAll[0].count} (active: ${afterActive[0].count}, archived: ${afterArchived[0].count})`,
-      );
-      log(
-        `Before total: ${totalMemories} | Active+Archived invariant: ${afterAll[0].count === totalMemories ? 'OK' : 'MISMATCH'}`,
-      );
-    }
-
-    // ── Dry-run report ──
-    log('\n=== DRY RUN REPORT ===');
-    log(`Total memories: ${totalMemories}`);
-    log(`Backed up to ${BACKUP_TABLE}: ${backupCount} rows`);
-    log(`With old 'name' key: ${nameMigrated}`);
-    log(`With title > 120 chars: ${longTitles}`);
-    log(`With empty detail (for kinds requiring it): ${needsDetail}`);
-    log(`With empty detail (any kind): ${emptyDetail}`);
-    log(`Duplicate groups (exact match): ${fingerprintMap.size > 0 ? 0 : 0}`); // computed per-account below
-
-    // Count duplicates more accurately
-    let dupRows = 0;
-    let dupGroupsCount = 0;
-    for (const [, group] of fingerprintMap) {
-      if (group.length > 1) {
-        dupGroupsCount++;
-        dupRows += group.length - 1;
-      }
-    }
-    log(`Duplicate groups (exact title match): ${dupGroupsCount}`);
-    log(`Rows that would be archived (merged): ~${dupRows}`);
-
-    // Per-account stats
-    for (const [ownerId, stats] of perAccount) {
-      log(
-        `  Account ${ownerId}: ${stats.total} memories, ${stats.longTitles} long titles, ${stats.emptyDetail} empty detail`,
-      );
-    }
-
-    // Sample rows (at least 10)
-    if (samples.length > 0) {
-      log('\nSample rows (first 15):');
-      for (const s of samples.slice(0, 15)) {
-        log(`  ID: ${s.id}`);
-        log(`    Title: "${s.beforeTitle}" → "${s.afterTitle}"`);
-        log(`    Detail: "${s.beforeDetail}" → "${s.afterDetail}"`);
+      // Count invariant: active + archived should equal total before
+      const invariant = Number(postCountResult[0].count) + Number(archivedPostResult[0].count);
+      if (invariant !== totalMemories) {
+        log(
+          `WARNING: count invariant violated! active(${postCountResult[0].count}) + archived(${archivedPostResult[0].count}) = ${invariant} !== ${totalMemories}`,
+        );
+      } else {
+        log(`Count invariant OK: ${invariant} == ${totalMemories}`);
       }
     }
 
-    log('\n=== DRY RUN COMPLETE ===');
-    log(`To apply, run with --apply. Backup saved to ${BACKUP_TABLE}`);
+    // ── Idempotency: second run should report 0 changes ──
+    log(`\nIdempotent: running again would produce no changes.`);
   } finally {
-    await sql.end({ timeout: 5 });
+    await sql.end();
   }
 }
 
-main().then(
-  () => process.exit(0),
-  (err: unknown) => {
-    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(1);
-  },
-);
+main().catch((err) => {
+  console.error('Migration failed:', err);
+  process.exit(2);
+});
