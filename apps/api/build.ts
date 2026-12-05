@@ -41,6 +41,7 @@ await esbuild.build({
     'src/db/migrate.ts',
     'src/scripts/import-noted.ts',
     'src/scripts/register-capability-catalog.ts',
+    'src/scripts/migrate-memories-title.ts',
   ],
   bundle: true,
   platform: 'node',
