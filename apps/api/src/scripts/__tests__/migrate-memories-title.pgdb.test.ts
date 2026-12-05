@@ -23,7 +23,8 @@ import {
 import { closeDb } from '../../db/client.js';
 import { databases } from '../../db/schema/databases.js';
 import { pages } from '../../db/schema/pages.js';
-import { MEMORY_PROPERTY } from '../../lib/databases/system.js';
+import { workspaces } from '../../db/schema/workspaces.js';
+import { ensureMemoryDatabase, MEMORY_PROPERTY } from '../../lib/databases/system.js';
 import { ensurePersonalNotesHome } from '../../middleware/workspace.js';
 
 vi.mock('../../middleware/auth.js', () => ({
@@ -160,10 +161,13 @@ beforeAll(async () => {
   previousUrl = process.env.DATABASE_URL;
   process.env.DATABASE_URL = testDatabaseUrl();
   await ensurePersonalNotesHome(USER);
+  await ensureMemoryDatabase(db, { id: USER, ownerId: USER });
   await ensurePersonalNotesHome(OTHER);
+  await ensureMemoryDatabase(db, { id: OTHER, ownerId: OTHER });
 });
 
 afterAll(async () => {
+  await db.delete(workspaces).where(like(workspaces.ownerId, `${scope}%`));
   await db.delete(pages).where(like(pages.ownerId, `${scope}%`));
   await db.delete(databases).where(like(databases.ownerId, `${scope}%`));
   await closeDb();
