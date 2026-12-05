@@ -1,53 +1,40 @@
 /**
- * Migrate the memories system database: rename the old `name` property key
- * to `memory_title`, fix titles > 120 chars (fill detail from overflow),
- * fill empty detail for kinds that require it, merge duplicates, and
- * archive the merged-away rows.
+ * Migrate the memories system database: rename `name` → `memory_title`,
+ * fix titles > 120 chars (fill detail from overflow), fill empty detail
+ * for kinds that require it, merge duplicates (archive merged-away),
+ * and keep everything idempotent.
  *
- * Reads property values from the `pages.properties` jsonb column using
- * MEMORY_PROPERTY ids imported from `lib/databases/system.ts` — the same
- * keys the memory tools use. This ensures we never drift from the real schema.
+ * Uses MEMORY_PROPERTY from lib/databases/system.ts so it matches the
+ * real memory tool schema. Backup: durable table `memories_backup_20261205`
+ * + ephemeral JSONL in /tmp/.
  *
- * Idempotent: running `--apply` twice changes nothing the second time.
- *
- * Modes (default `--dry-run`):
- *   --dry-run              Report what would change, print samples, no writes
- *   --apply                Actually apply the changes (after `--dry-run` verify)
- *   --restore-from-backup  Restore every changed row from the backup table
- *
- * Usage (run inside the API image with DATABASE_URL):
- *   bun apps/api/dist/scripts/migrate-memories-title.js [--dry-run|--apply|--restore-from-backup]
- *
- * Backup:
- *   The only durable backup is the table `memories_backup_20261205` in the
- *   database. It is created on the FIRST --apply and NEVER overwritten on
- *   subsequent runs (INSERT ... ON CONFLICT DO NOTHING).
- *
- *   A JSONL file is written to /tmp/memory-migration-backup/<dbId>.jsonl
- *   alongside the table backup. This is ephemeral (lost when the ECS task
- *   ends) and exists only as an extra debugging aid. Its sha256 and count
- *   are printed in the log so the table backup can be cross-referenced.
- *   JSONL failure never aborts the migration (the table is the durable
- *   backup).
- *
- * Properties live in the `pages.properties` jsonb column under the ids
- * defined in MEMORY_PROPERTY from `lib/databases/system.ts`:
- *   - memory_title        (text: { text }) — current key
- *   - name                (text: { text }) — deprecated alias for title
- *   - memory_detail       (text: { text })
- *   - memory_kind         (select: { optionId })
- *   - memory_importance   (number: { number })
- *   - memory_pinned       (checkbox: { checked })
- *
- * The `memories` system database is created per-workspace (system_key =
- * 'memories'). Each workspace has its own memories database; dedup and
- * migration are scoped to each database independently.
+ * Modes: --dry-run (default), --apply, --restore-from-backup
  */
-import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import { MEMORY_PROPERTY } from '../lib/databases/system.js';
+import {
+  hasFlag,
+  log,
+  shortTitle,
+  similarity,
+  fingerprintOf,
+  canonicalize,
+  propertiesEqual,
+  propertiesFrom,
+  extractTitle,
+  extractDetail,
+  extractKind,
+  extractTags,
+  extractImportance,
+  extractPinned,
+  writeBackupRowsForDb,
+  verifyBackupCount,
+  writeBackupJsonl,
+  restoreFromBackup,
+  parseProps,
+} from './migrate-memories-title-helpers.js';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -55,138 +42,7 @@ const KINDS_REQUIRING_DETAIL = ['project', 'procedure', 'episode', 'decision'];
 const BACKUP_TABLE = 'memories_backup_20261205';
 const JSONL_BACKUP_DIR = '/tmp/memory-migration-backup';
 
-// ── Helpers ──────────────────────────────────────────────────────────
-
-function hasFlag(name: string): boolean {
-  return process.argv.includes(name);
-}
-
-function log(msg: string, data?: unknown): void {
-  const line = typeof data !== 'undefined' ? `${msg} | ${JSON.stringify(data)}` : msg;
-  process.stdout.write(`${line}\n`);
-}
-
-/**
- * Deterministic short title from a long one: take the first sentence/clause
- * (split on '.', ':', ';', '—', or newline), trim to ≤15 words / ≤120 chars,
- * at a word boundary, no ellipsis.
- */
-function shortTitle(long: string): string {
-  if (long.length <= 120) {
-    const words = long.split(/\s+/);
-    if (words.length <= 15) return long;
-    return words.slice(0, 15).join(' ');
-  }
-  const parts = long.split(/[.:\n;—]/);
-  let title = parts[0]?.trim() ?? '';
-  if (!title && parts.length > 1) title = parts[1]?.trim() ?? '';
-  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim();
-  const words = title.split(/\s+/);
-  if (words.length > 15) title = words.slice(0, 15).join(' ');
-  return title || long.slice(0, 120);
-}
-
-function fold(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function similarity(a: string, b: string): number {
-  const sa = new Set(fold(a).split(/\s+/));
-  const sb = new Set(fold(b).split(/\s+/));
-  if (sa.size === 0 && sb.size === 0) return 1;
-  if (sa.size === 0 || sb.size === 0) return 0;
-  let intersection = 0;
-  for (const t of sa) if (sb.has(t)) intersection++;
-  return intersection / (sa.size + sb.size - intersection);
-}
-
-// ── Property extraction (mirrors lib/memories.ts toMemory) ──────────
-
-/**
- * Deterministic stable-sort object for deep comparison.
- * Ensures `JSON.stringify(a) === JSON.stringify(b)` iff both are structurally equal,
- * regardless of key ordering in the original objects.
- */
-function canonicalize(obj: unknown): unknown {
-  if (Array.isArray(obj)) return obj.map(canonicalize);
-  if (obj && typeof obj === 'object' && obj !== null) {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(obj).sort()) {
-      sorted[key] = canonicalize((obj as Record<string, unknown>)[key]);
-    }
-    return sorted;
-  }
-  return obj;
-}
-
-/**
- * Stable deep-equal via canonicalized JSON serialization.
- * Two objects with the same values but different key order are considered equal.
- */
-function propertiesEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
-}
-
-/**
- * Deep-copy a properties value from a raw db row (which may be JSON string or object).
- */
-function propertiesFrom(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object') {
-    return { ...(raw as Record<string, unknown>) };
-  }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
-function extractTitle(properties: Record<string, unknown>): string {
-  const val = properties[MEMORY_PROPERTY.title] as { text?: unknown } | undefined;
-  if (val && typeof val === 'object' && typeof val.text === 'string') return val.text;
-  // Old key: name (deprecated alias)
-  const oldVal = properties[MEMORY_PROPERTY.titleDeprecated] as { text?: unknown } | undefined;
-  if (oldVal && typeof oldVal === 'object' && typeof oldVal.text === 'string') return oldVal.text;
-  return '';
-}
-
-function extractDetail(properties: Record<string, unknown>): string {
-  const val = properties[MEMORY_PROPERTY.detail] as { text?: unknown } | undefined;
-  return typeof val?.text === 'string' ? val.text : '';
-}
-
-function extractKind(properties: Record<string, unknown>): string {
-  const val = properties[MEMORY_PROPERTY.kind] as { optionId?: unknown } | undefined;
-  return typeof val?.optionId === 'string' ? val.optionId : '';
-}
-
-function extractTags(properties: Record<string, unknown>): string[] {
-  const val = properties[MEMORY_PROPERTY.tags] as { optionIds?: unknown } | undefined;
-  const ids = Array.isArray(val?.optionIds) ? val.optionIds : [];
-  return ids.filter((id): id is string => typeof id === 'string');
-}
-
-function extractImportance(properties: Record<string, unknown>): number {
-  const val = properties[MEMORY_PROPERTY.importance] as { number?: unknown } | undefined;
-  return typeof val?.number === 'number' ? val.number : 3;
-}
-
-function extractPinned(properties: Record<string, unknown>): boolean {
-  const val = properties[MEMORY_PROPERTY.pinned] as { checked?: unknown } | undefined;
-  return val?.checked === true;
-}
-
-function fingerprintOf(title: string): string {
-  return createHash('sha256').update(fold(title)).digest('hex').slice(0, 32);
-}
+// ── Main ────────────────────────────────────────────────────────────
 
 // ── Backup table: durable, never truncated on re-run ────────────────
 
@@ -196,157 +52,6 @@ function fingerprintOf(title: string): string {
  * DO NOTHING). This preserves the original pre-migration snapshot
  * forever so --restore-from-backup always works correctly.
  */
-async function writeBackupRowsForDb(
-  sql: postgres.Sql,
-  rows: {
-    id: string;
-    workspaceId: string;
-    ownerId: string;
-    databaseId: string;
-    title: string;
-    properties: Record<string, unknown>;
-    archived: boolean;
-    createdAt: Date;
-    updatedAt: Date;
-  }[],
-  dbId: string,
-): Promise<number> {
-  await sql`create table if not exists ${sql(BACKUP_TABLE)} (
-    id text primary key,
-    workspace_id text not null,
-    owner_id text not null,
-    database_id text not null,
-    title text not null,
-    properties jsonb not null,
-    archived boolean not null,
-    created_at timestamptz not null,
-    updated_at timestamptz not null
-  )`;
-
-  // Check if any rows for this database_id are already backed up
-  const existing = await sql<{ count: bigint }[]>`
-    select count(*) from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
-  const existingCount = Number(existing[0].count);
-
-  if (existingCount > 0) {
-    // Already backed up — this is a re-run of --apply.
-    // Check that all current rows are still backed up (idempotent).
-    const currentIds = new Set(rows.map((r) => r.id));
-    const backedUpIds = (
-      await sql<{ id: string }[]>`
-      select id from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`
-    ).map((r) => r.id);
-    const missing = backedUpIds.filter((id) => !currentIds.has(id));
-    if (missing.length > 0) {
-      // Some backed-up rows no longer exist — likely they were merged
-      // and archived. That's fine; the backup preserves the original data.
-    }
-    log(`Backup already exists for ${dbId}: ${existingCount} rows preserved`);
-    return existingCount;
-  }
-
-  // First backup for this database — insert all rows
-  if (rows.length === 0) return 0;
-  for (const row of rows) {
-    await sql`
-      insert into ${sql(BACKUP_TABLE)}
-        (id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at)
-      values (
-        ${row.id}, ${row.workspaceId}, ${row.ownerId}, ${dbId}, ${row.title},
-        ${JSON.stringify(row.properties)}::jsonb, ${row.archived},
-        ${row.createdAt.toISOString()}, ${row.updatedAt.toISOString()}
-      )
-      on conflict (id) do nothing
-    `;
-  }
-  log(`Backup table created for ${dbId}: ${rows.length} rows in ${BACKUP_TABLE}`);
-  return rows.length;
-}
-
-async function verifyBackupCount(
-  sql: postgres.Sql,
-  expected: number,
-  dbId: string,
-): Promise<number> {
-  const result = await sql<{ count: bigint }[]>`
-    select count(*) from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
-  const actual = Number(result[0].count);
-  if (actual !== expected) {
-    log(`FATAL: backup count ${actual} !== source count ${expected} — aborting`);
-    process.exit(3);
-  }
-  log(`Backup verified: ${actual} rows == ${expected} source rows`);
-  return actual;
-}
-
-/**
- * Ephemeral JSONL extra (lost when ECS task ends).
- * WRAPPED in try/catch so JSONL failure NEVER aborts the migration
- * (the table backup is the durable one).
- */
-function writeBackupJsonl(
-  rows: {
-    id: string;
-    workspaceId: string;
-    ownerId: string;
-    databaseId: string;
-    title: string;
-    properties: Record<string, unknown>;
-    archived: boolean;
-    importance: number;
-    pinned: boolean;
-  }[],
-): { sha256: string; count: number } | undefined {
-  try {
-    mkdirSync(JSONL_BACKUP_DIR, { recursive: true });
-    // Use owner_id as a safe filename component (dbId could be long)
-    const file = join(JSONL_BACKUP_DIR, `migration-${rows[0]?.databaseId ?? 'all'}.jsonl`);
-    const lines = rows.map((r) =>
-      JSON.stringify({
-        id: r.id,
-        workspaceId: r.workspaceId,
-        ownerId: r.ownerId,
-        databaseId: r.databaseId,
-        title: r.title,
-        properties: r.properties,
-        archived: r.archived,
-        importance: r.importance,
-        pinned: r.pinned,
-      }),
-    );
-    const buf = `${lines.join('\n')}\n`;
-    writeFileSync(file, buf);
-    const sha256 = createHash('sha256').update(buf).digest('hex');
-    log(`JSONL extra (ephemeral): ${rows.length} rows → ${file} (sha256: ${sha256})`);
-    return { sha256, count: rows.length };
-  } catch (err) {
-    log(
-      `JSONL backup skipped (${err instanceof Error ? err.message : String(err)}, table backup is durable)`,
-    );
-    return undefined;
-  }
-}
-
-// ── Restore from backup table ───────────────────────────────────────
-
-async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<number> {
-  const backup = await sql<{ id: string; properties: unknown; archived: boolean; title: string }[]>`
-    select id, properties, archived, title from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
-  let restored = 0;
-  for (const row of backup) {
-    const props = (row.properties ?? {}) as Record<string, unknown>;
-    await sql`
-      update pages set
-        properties = ${JSON.stringify(props)}::jsonb,
-        title = ${row.title},
-        archived = ${row.archived}
-      where id = ${row.id} and database_id = ${dbId}`;
-    restored++;
-  }
-  log(`Restore: ${restored} rows restored from ${BACKUP_TABLE}`);
-  return restored;
-}
-
 // ── Main ────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -435,7 +140,7 @@ async function main(): Promise<void> {
         ownerId: r.owner_id,
         databaseId: r.database_id,
         title: r.title,
-        properties: ((r.properties ?? {}) as unknown as Record<string, unknown>) ?? {},
+        properties: parseProps(r.properties),
         archived: r.archived,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
@@ -447,9 +152,11 @@ async function main(): Promise<void> {
 
       if (dbTotal === 0) continue;
 
-      // Build fingerprint groups for dedup analysis (within one database only)
+      // Build fingerprint groups for dedup analysis (within one database only).
+      // Exclude archived rows — they are already merged-away / user-archived.
       const fingerprintMap = new Map<string, string[]>();
       for (const row of rows) {
+        if (row.archived) continue;
         const title = extractTitle(row.properties);
         const fp = fingerprintOf(title);
         if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
@@ -582,17 +289,20 @@ async function main(): Promise<void> {
         select id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at
         from pages where database_id = ${dbId} order by created_at`;
 
-      const rows = rawRows.map((r) => ({
-        id: r.id,
-        workspaceId: r.workspace_id,
-        ownerId: r.owner_id,
-        databaseId: r.database_id,
-        title: r.title,
-        properties: ((r.properties ?? {}) as unknown as Record<string, unknown>) ?? {},
-        archived: r.archived,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
+      const rows = rawRows.map((r) => {
+        const parsed = parseProps(r.properties);
+        return {
+          id: r.id,
+          workspaceId: r.workspace_id,
+          ownerId: r.owner_id,
+          databaseId: r.database_id,
+          title: r.title,
+          properties: parsed,
+          archived: r.archived,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        };
+      });
 
       if (rows.length === 0) continue;
 
@@ -617,9 +327,11 @@ async function main(): Promise<void> {
       let detailFilled = 0;
       let errors = 0;
 
-      // Build fingerprint map for dedup within this database
+      // Build fingerprint map for dedup within this database.
+      // Exclude archived rows — already merged-away, no-op to re-process.
       const fingerprintMap = new Map<string, typeof rows>();
       for (const row of rows) {
+        if (row.archived) continue;
         const title = extractTitle(row.properties);
         const fp = fingerprintOf(title);
         if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
@@ -692,55 +404,87 @@ async function main(): Promise<void> {
         }
       }
 
-      // Merge duplicates within this database
-      // Skip archived rows — they are already merged-away (no-op to re-archive)
+      // Merge duplicates: cluster-based, read from DB once, build once, write once.
+      // Skip archived rows — already merged-away, no-op to re-process.
       let archivedCount = 0;
       for (const [, group] of fingerprintMap) {
         if (group.length < 2) continue;
 
-        // Separate live and archived; dedup only among live rows
+        // Separate live and archived; dedup only among live rows.
         const live = group.filter((r) => !r.archived);
-        const toArchive: typeof group = [];
-        const survivorId = live[0]?.id ?? group[0].id;
-        for (let i = 1; i < live.length; i++) {
-          if (
-            similarity(extractTitle(live[0].properties), extractTitle(live[i].properties)) >= 0.85
-          ) {
-            toArchive.push(live[i]);
-          }
+        if (live.length < 2) continue;
+
+        const survivorId = live[0].id;
+        const dups = live.slice(1);
+
+        // Read the survivor's current state from DB (post-per-row-changes).
+        const survRow = (
+          await sql<{ properties: unknown }[]>`
+          select properties from pages where id = ${survivorId} and database_id = ${dbId}
+        `
+        )[0];
+        if (!survRow) continue;
+        const mergedProps: Record<string, unknown> = JSON.parse(
+          JSON.stringify(parseProps(survRow.properties)),
+        );
+
+        // Collect all unique detail blocks: survivor first, then each dup labeled.
+        const detailBlocks: string[] = [];
+        const sDetail = extractDetail(mergedProps);
+        if (sDetail) detailBlocks.push(sDetail);
+        for (const dup of dups) {
+          const dDetail = extractDetail(dup.properties);
+          if (dDetail) detailBlocks.push(`[merged-away: ${dup.id}]\n${dDetail}`);
+          archivedCount++;
+        }
+        // Dedup identical text blocks while preserving order.
+        const uniqueBlocks = [...new Set(detailBlocks)];
+        const mergedDetail = uniqueBlocks.join('\n').slice(0, 8000);
+
+        // Union tags from all members.
+        for (const dup of dups) {
+          const tagsVal = (dup.properties as Record<string, unknown>)[MEMORY_PROPERTY.tags];
+          log(`DBG dup ${dup.id.slice(0,8)} memory_tags=${tagsVal == null ? '<null>' : JSON.stringify(tagsVal).slice(0, 80)}`);
+        }
+        const dupTags = dups.map(extractTags).flat();
+        log(`MERGE tags: survivor=${survivorId.slice(0,8)} dupCount=${dups.length} dupTags=${JSON.stringify(dupTags)} allTags=${JSON.stringify([...new Set(dupTags)])}`);
+        const allTags = [...new Set(dupTags)];
+
+        // Importance = max, Pinned = OR across all members.
+        let maxImp = extractImportance(mergedProps);
+        let maxPinned = extractPinned(mergedProps);
+        for (const r of dups) {
+          const imp = extractImportance(r.properties);
+          if (imp > maxImp) maxImp = imp;
+          if (extractPinned(r.properties)) maxPinned = true;
         }
 
-        for (const dup of toArchive) {
-          // Merge survivor's details from current DB state
-          const survProps = (
-            await sql<{ properties: unknown }[]>`
-            select properties from pages where id = ${survivorId} and database_id = ${dbId}
-          `
-          )[0]?.properties as Record<string, unknown>;
-
-          if (survProps) {
-            const sDetail = extractDetail(survProps);
-            const dDetail = extractDetail(dup.properties);
-            const newDetail = sDetail ? `${sDetail}\n${dDetail}` : dDetail;
-
-            // Merge tags
-            const sTags = extractTags(survProps);
-            const dTags = extractTags(dup.properties);
-            const allTags = [...new Set([...sTags, ...dTags])];
-
-            const mergedProps = { ...survProps };
-            mergedProps[MEMORY_PROPERTY.detail] = { text: newDetail.slice(0, 8000) };
-            if (allTags.length > 0) {
-              mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
-            }
-
-            const mergedStr = JSON.stringify(mergedProps);
-            await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
+        // Write merged properties to survivor.
+        try {
+          mergedProps[MEMORY_PROPERTY.detail] = { text: mergedDetail };
+          if (allTags.length > 0) {
+            mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
           }
+          mergedProps[MEMORY_PROPERTY.importance] = { number: maxImp };
+          mergedProps[MEMORY_PROPERTY.pinned] = { checked: maxPinned };
+        } catch (err) {
+          log(
+            `Error writing merged props for ${survivorId}: ${err instanceof Error ? err.message : String(err)}, mergedProps proto=${Object.getPrototypeOf(mergedProps)?.constructor?.name ?? 'none'}`,
+          );
+          throw err;
+        }
 
-          // Archive the duplicate (do not hard-delete)
-          await sql`update pages set archived = true, updated_at = now() where id = ${dup.id} and database_id = ${dbId}`;
-          archivedCount++;
+        const mergedStr = JSON.stringify(mergedProps);
+        await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
+      }
+
+      // Archive all duplicates (do not hard-delete).
+      for (const [, group] of fingerprintMap) {
+        if (group.length < 2) continue;
+        const live = group.filter((r) => !r.archived);
+        if (live.length < 2) continue;
+        for (let i = 1; i < live.length; i++) {
+          await sql`update pages set archived = true, updated_at = now() where id = ${live[i].id} and database_id = ${dbId}`;
         }
       }
 

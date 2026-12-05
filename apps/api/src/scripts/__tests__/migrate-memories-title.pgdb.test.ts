@@ -55,26 +55,17 @@ const OTHER = `${scope}-other`;
 let _keys = 0;
 const _key = () => `${scope}-setup-${++_keys}`;
 
-/** Run the migration script as a child process. */
+/** Run the migration script as a child process (TS source via bun, no dist). */
 const runScript = (args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> =>
   new Promise((resolve) => {
-    const distPath = join(
-      __dirname,
-      '..',
-      '..',
-      '..',
-      '..',
-      '..',
-      'apps',
-      'api',
-      'dist',
-      'scripts',
-      'migrate-memories-title.js',
-    );
     execFile(
       'bun',
-      [distPath, ...args],
-      { env: { ...process.env, DATABASE_URL: testDatabaseUrl() }, timeout: 30_000 },
+      ['run', 'apps/api/src/scripts/migrate-memories-title.ts', ...args],
+      {
+        cwd: join(__dirname, '..', '..', '..', '..', '..'),
+        env: { ...process.env, DATABASE_URL: testDatabaseUrl() },
+        timeout: 30_000,
+      },
       (err, stdout, stderr) => {
         resolve({
           stdout: stdout.toString(),
@@ -191,6 +182,10 @@ afterAll(async () => {
   await db.delete(workspaces).where(like(workspaces.ownerId, `${scope}%`));
   await db.delete(pages).where(like(pages.ownerId, `${scope}%`));
   await db.delete(databases).where(like(databases.ownerId, `${scope}%`));
+  // Clean up backup table created by previous test runs
+  try {
+    await db.execute(sql`drop table if exists "memories_backup_20261205"`);
+  } catch { /* ignore */ }
   await closeDb();
   await closeTestDb();
   if (previousUrl === undefined) delete process.env.DATABASE_URL;
@@ -198,6 +193,12 @@ afterAll(async () => {
 });
 
 describe('migrate-memories-title', () => {
+  // Clean up the backup table between tests to avoid cross-test pollution
+  const cleanBackup = async () => {
+    try {
+      await db.execute(sql`drop table if exists "memories_backup_20261205"`);
+    } catch { /* ignore */ }
+  };
   const getMemoriesDbId = async (owner: string): Promise<string | null> => {
     const rows = await db
       .select({ id: databases.id })
@@ -382,6 +383,7 @@ describe('migrate-memories-title', () => {
   });
 
   it('apply: backup count == source count across all workspaces, totals unchanged', async () => {
+    cleanBackup();
     const dbIdUser = await getMemoriesDbId(USER);
     const dbIdOther = await getMemoriesDbId(OTHER);
     if (!dbIdUser || !dbIdOther) throw new Error('memories db missing');
@@ -598,5 +600,195 @@ describe('migrate-memories-title', () => {
       expect(row[0].archived).toBe(bk.archived as boolean);
       expect(JSON.stringify(row[0].properties)).toBe(JSON.stringify(bk.properties));
     }
+  });
+
+  it('dedup excludes archived rows: archived row with same title as live row is not merged away', async () => {
+    cleanBackup();
+    const dbIdUser = await getMemoriesDbId(USER);
+    if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
+
+    // Create one live and one archived row with the same title
+    const sameTitle = 'Shared dedup title';
+    const liveRowId = `mt-archdedup-live-${scope}`;
+    const archivedRowId = `mt-archdedup-arch-${scope}`;
+
+    await db.insert(pages).values({
+      id: liveRowId,
+      workspaceId: wsIdUser,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: sameTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'live detail' },
+      },
+    });
+    await db.insert(pages).values({
+      id: archivedRowId,
+      workspaceId: wsIdUser,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: true,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: sameTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'archived detail' },
+      },
+    });
+
+    const beforeLiveArchived = (
+      await db.select({ archived: pages.archived }).from(pages).where(eq(pages.id, liveRowId))
+    )[0].archived;
+    expect(beforeLiveArchived).toBe(false);
+
+    // Run apply (first time — creates backup + dedupes)
+    const result = await runScript(['--apply']);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    // Live row must remain live — archived rows excluded from dedup
+    const afterLiveArchived = (
+      await db.select({ archived: pages.archived }).from(pages).where(eq(pages.id, liveRowId))
+    )[0].archived;
+    expect(afterLiveArchived).toBe(false);
+
+    // Second apply must be no-op (both rows preserved)
+    const result2 = await runScript(['--apply']);
+    expect(result2.exitCode, result2.stderr + result2.stdout).toBe(0);
+
+    const afterLiveArchived2 = (
+      await db.select({ archived: pages.archived }).from(pages).where(eq(pages.id, liveRowId))
+    )[0].archived;
+    expect(afterLiveArchived2).toBe(false);
+  });
+
+  it('merge preserves all unique details: 3 rows same title -> survivor has all details', async () => {
+    cleanBackup();
+    const dbIdUser = await getMemoriesDbId(USER);
+    if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
+
+    const dupTitle = 'Merge preserve test';
+    const rowA = `mt-mergepres-a-${scope}`;
+    const rowB = `mt-mergepres-b-${scope}`;
+    const rowC = `mt-mergepres-c-${scope}`;
+
+    // 3 live rows with same title but different details/tags/importance/pinned
+    await db.insert(pages).values({
+      id: rowA,
+      workspaceId: wsIdUser,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: dupTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'detail block alpha' },
+        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-x'] },
+        [MEMORY_PROPERTY.importance]: { number: 3 },
+        [MEMORY_PROPERTY.pinned]: { checked: false },
+      },
+    });
+    await db.insert(pages).values({
+      id: rowB,
+      workspaceId: wsIdUser,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: dupTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'detail block beta' },
+        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-y'] },
+        [MEMORY_PROPERTY.importance]: { number: 2 },
+        [MEMORY_PROPERTY.pinned]: { checked: true },
+      },
+    });
+    await db.insert(pages).values({
+      id: rowC,
+      workspaceId: wsIdUser,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: dupTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'detail block gamma' },
+        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-z'] },
+        [MEMORY_PROPERTY.importance]: { number: 5 },
+        [MEMORY_PROPERTY.pinned]: { checked: false },
+      },
+    });
+
+    const snapshotBefore = await snapshotAll(dbIdUser);
+    const snapshotBeforeB = snapshotBefore.find((s) => s.id === rowB);
+    const snapshotBeforeC = snapshotBefore.find((s) => s.id === rowC);
+    expect(snapshotBeforeB).toBeDefined();
+    expect(snapshotBeforeC).toBeDefined();
+
+    // Run apply
+    const result = await runScript(['--apply']);
+    console.log(`SCRIPT OUTPUT (${result.stdout.length} chars): ${result.stdout}`);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    // Rows B and C must be archived
+    const rowBAfter = (
+      await db
+        .select({ archived: pages.archived, properties: pages.properties })
+        .from(pages)
+        .where(eq(pages.id, rowB))
+    )[0];
+    const rowCAfter = (
+      await db
+        .select({ archived: pages.archived, properties: pages.properties })
+        .from(pages)
+        .where(eq(pages.id, rowC))
+    )[0];
+    expect(rowBAfter.archived).toBe(true);
+    expect(rowCAfter.archived).toBe(true);
+
+    // Survivor row A must have all 3 details in its property
+    const survivor = (
+      await db.select({ properties: pages.properties }).from(pages).where(eq(pages.id, rowA))
+    )[0];
+    const survivorProps = survivor.properties as Record<string, unknown>;
+    const survivorDetail = (survivorProps[MEMORY_PROPERTY.detail] as { text?: string } | undefined)
+      ?.text;
+    expect(survivorDetail).toBeDefined();
+
+    // All 3 detail blocks must be present (uniquely)
+    const propsDetail = (survivorProps[MEMORY_PROPERTY.detail] as { text?: string } | undefined)
+      ?.text;
+    expect(propsDetail).toContain('detail block alpha');
+    expect(propsDetail).toContain('detail block beta');
+    expect(propsDetail).toContain('detail block gamma');
+
+    // Merged-away row IDs must be labeled in the detail
+    expect(propsDetail).toContain(rowB);
+    expect(propsDetail).toContain(rowC);
+
+    // Tags must be unioned
+    const propsTags = survivorProps[MEMORY_PROPERTY.tags] as { optionIds?: string[] } | undefined;
+    expect(propsTags?.optionIds).toContain('tag-x');
+    expect(propsTags?.optionIds).toContain('tag-y');
+    expect(propsTags?.optionIds).toContain('tag-z');
+
+    // Importance = max (5 from C)
+    const propsImp = survivorProps[MEMORY_PROPERTY.importance] as { number?: number } | undefined;
+    expect(propsImp?.number).toBe(5);
+
+    // Pinned = OR (true from B)
+    const propsPinned = survivorProps[MEMORY_PROPERTY.pinned] as { checked?: boolean } | undefined;
+    expect(propsPinned?.checked).toBe(true);
+
+    // Second apply is a no-op
+    const snapshotBeforeSecond = await snapshotAll(dbIdUser);
+    const result2 = await runScript(['--apply']);
+    expect(result2.exitCode, result2.stderr + result2.stdout).toBe(0);
+    const snapshotAfterSecond = await snapshotAll(dbIdUser);
+    expect(snapshotsEqual(snapshotBeforeSecond, snapshotAfterSecond)).toBe(true);
   });
 });
