@@ -28,6 +28,62 @@ import {
   type ToolExecutor,
 } from './tool-input.js';
 
+/** Kinds that require a non-empty detail. */
+const KINDS_REQUIRING_DETAIL = new Set(['project', 'procedure', 'episode', 'decision']);
+
+/**
+ * The memory fields an agent may write, as one object.
+ * Accepts `name` as a deprecated alias for `title`; `title` wins when both are given.
+ */
+function memoryFields(input: Input) {
+  const title =
+    typeof input.title === 'string'
+      ? input.title
+      : typeof input.name === 'string'
+        ? input.name
+        : undefined;
+  return {
+    ...(title !== undefined && { title }),
+    ...(typeof input.detail === 'string' && { detail: input.detail }),
+    ...(typeof input.kind === 'string' && { kind: input.kind }),
+    ...(typeof input.importance === 'number' && { importance: input.importance }),
+    ...(typeof input.pinned === 'boolean' && { pinned: input.pinned }),
+    ...(stringList(input, 'tags') !== undefined && { tags: stringList(input, 'tags') }),
+  };
+}
+
+/** Enforce that kinds needing detail have a non-empty detail. */
+function requireDetail(input: Input): void {
+  const kind = typeof input.kind === 'string' ? input.kind : undefined;
+  if (!kind || !KINDS_REQUIRING_DETAIL.has(kind.toLowerCase())) return;
+  const detail = typeof input.detail === 'string' ? input.detail : undefined;
+  if (detail?.trim()) return;
+  invalid(
+    `kind ${kind} requires a non-empty detail; the complete fact with date, reason, who decided and sources goes in detail`,
+  );
+}
+
+/** One effectful memory call, once per idempotency key, clients told afterwards. */
+async function memoryEffect<Result extends Record<string, unknown>>(
+  tool: string,
+  input: Input,
+  userId: string,
+  run: (tx: PgHandle, home: MemoryHome) => Promise<Result>,
+): Promise<Result> {
+  const home = await memoryHome(userId);
+  const execution = await executeIdempotently({
+    accountId: userId,
+    tool,
+    idempotencyKey: requiredString(input, 'idempotencyKey'),
+    request: input,
+    execute: (tx) => run(tx, home).catch(translated),
+  });
+  if (!execution.replayed) {
+    announceChange({ workspaceId: home.workspaceId, databaseId: home.memories.id });
+  }
+  return execution.result;
+}
+
 async function memoryHome(userId: string): Promise<MemoryHome> {
   const home = await ensurePersonalNotesHome(userId);
   const memories = await ensureMemoryDatabase(getDb() as PgHandle, {
@@ -53,57 +109,26 @@ function stringList(input: Input, key: string): string[] | undefined {
   return value as string[];
 }
 
-/** The memory fields an agent may write, as one object. */
-function memoryFields(input: Input) {
-  return {
-    ...(typeof input.title === 'string' && { title: input.title }),
-    ...(typeof input.detail === 'string' && { detail: input.detail }),
-    ...(typeof input.kind === 'string' && { kind: input.kind }),
-    ...(typeof input.importance === 'number' && { importance: input.importance }),
-    ...(typeof input.pinned === 'boolean' && { pinned: input.pinned }),
-    ...(stringList(input, 'tags') !== undefined && { tags: stringList(input, 'tags') }),
-  };
-}
-
-/** One effectful memory call, once per idempotency key, clients told afterwards. */
-async function memoryEffect<Result extends Record<string, unknown>>(
-  tool: string,
-  input: Input,
-  userId: string,
-  run: (tx: PgHandle, home: MemoryHome) => Promise<Result>,
-): Promise<Result> {
-  const home = await memoryHome(userId);
-  const execution = await executeIdempotently({
-    accountId: userId,
-    tool,
-    idempotencyKey: requiredString(input, 'idempotencyKey'),
-    request: input,
-    execute: (tx) => run(tx, home).catch(translated),
-  });
-  if (!execution.replayed) {
-    announceChange({ workspaceId: home.workspaceId, databaseId: home.memories.id });
-  }
-  return execution.result;
-}
-
 const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
   async recallMemories(input, userId) {
     const home = await memoryHome(userId);
     const minImportance = typeof input.minImportance === 'number' ? input.minImportance : undefined;
-    return {
-      memories: await recallMemories(getDb() as PgHandle, home, {
-        query: optionalString(input, 'query'),
-        kind: optionalString(input, 'kind'),
-        tags: stringList(input, 'tags'),
-        minImportance,
-        includeArchived: input.includeArchived === true,
-        limit: limitOf(input, 20),
-      }),
-    };
+    const titlesOnly = input.titlesOnly === true;
+    const memories = await recallMemories(getDb() as PgHandle, home, {
+      query: optionalString(input, 'query'),
+      kind: optionalString(input, 'kind'),
+      tags: stringList(input, 'tags'),
+      minImportance,
+      includeArchived: input.includeArchived === true,
+      limit: limitOf(input, 20),
+      titlesOnly,
+    });
+    return { memories };
   },
 
   remember: (input, userId) =>
     memoryEffect('remember', input, userId, async (tx, home) => {
+      requireDetail(input);
       const source = optionalString(input, 'source') ?? 'mcp';
       const fields = memoryFields(input);
       if (!fields.title) invalid('title is required');
@@ -116,14 +141,17 @@ const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     }),
 
   updateMemory: (input, userId) =>
-    memoryEffect('updateMemory', input, userId, async (tx, home) => ({
-      memory: (await updateMemory(
-        tx,
-        home,
-        requiredString(input, 'memoryId'),
-        memoryFields(input),
-      )) as unknown as Record<string, unknown>,
-    })),
+    memoryEffect('updateMemory', input, userId, async (tx, home) => {
+      requireDetail(input);
+      return {
+        memory: (await updateMemory(
+          tx,
+          home,
+          requiredString(input, 'memoryId'),
+          memoryFields(input),
+        )) as unknown as Record<string, unknown>,
+      };
+    }),
 
   forgetMemory: (input, userId) =>
     memoryEffect('forgetMemory', input, userId, (tx, home) =>

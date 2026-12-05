@@ -11,15 +11,22 @@ the schema in `apps/api/src/lib/databases/system.ts`.
 
 ## The model
 
-A memory is **one atomic fact**: a single self-contained sentence is the row's
-title ("Prefers Postgres over Mongo"). Conversation, summaries and secrets do
-not belong here.
+A memory is **one atomic fact** expressed as two fields:
+
+- **title** — a short label, at most 15 words (120 characters).
+- **detail** — the complete fact with the date, the reason, who decided it and its sources.
+  Required for kind project, procedure, episode, and decision.
+
+Example memory:
+
+- **title:** "Prefers Postgres over Mongo"
+- **detail:** "Decided in Oct 2026 after benchmarking: Postgres handles our JSONB workloads 3x better than Mongo (source: internal perf team report)."
 
 | Property | Type | Meaning |
 |---|---|---|
-| Memory (title) | text | the fact; the same fact, ignoring case and accents, is stored once |
-| Detail | text | optional context, up to 8,000 characters |
-| Kind | select | preference, fact, episode, procedure, project (the owner may add kinds) |
+| Memory (title) | text | the short label; at most 120 characters, one atomic fact. Same fact, ignoring case and accents, is stored once |
+| Detail | text | the complete fact with date, reason, who decided, and sources; required for project/procedure/episode/decision, up to 8,000 characters |
+| Kind | select | preference, fact, episode, procedure, project, or decision (the owner may add kinds) |
 | Tags | multi-select | made on demand when an agent uses a new one |
 | Source | text | which agent or client saved it |
 | Importance | number | 1 (trivia) to 5 (essential), default 3 |
@@ -48,15 +55,23 @@ not get these tools. Third-party MCP clients use the MCP server and its OAuth sc
 
 | Tool | Scope | Does |
 |---|---|---|
-| `recallMemories` | `memories.read` | ranked search; no query lists the most important |
-| `remember` | `memories.write` | saves a fact; saying it again refreshes it |
-| `updateMemory` | `memories.write` | corrects title, detail, kind, tags, importance, pin |
+| `recallMemories` | `memories.read` | ranked search; no query lists the most important. Pass `titlesOnly: true` for a short list without detail |
+| `remember` | `memories.write` | saves a fact; saying it again refreshes it. `title` is a short label (≤15 words); the full fact goes in `detail` |
+| `updateMemory` | `memories.write` | corrects title, detail, kind, tags, importance, pin. Changing kind to project/procedure/episode/decision requires detail |
 | `forgetMemory` | `memories.write` | archives (restorable); `hard: true` deletes for good |
 
 Every write takes an `idempotencyKey` and runs once per account, tool and key
 (`capabilities/idempotency.ts`). A memory the owner archived comes back when an
 agent saves the same fact again. Memories never appear in `listPages`,
 `searchPages` or `readPage`.
+
+## Backward compatibility
+
+`remember` and `updateMemory` accept the property name `name` as a **deprecated
+alias** for `title`. If both `title` and `name` are given, `title` wins.
+`recallMemories` returns `title` and, for one release, also returns `name` as a
+duplicate of `title` for client compatibility. A migration script converts old
+`name`-keyed rows to the new `title` key (see `apps/api/src/scripts/migrate-memories-title.ts`).
 
 ## Recall
 
@@ -70,6 +85,8 @@ Alia/Oxy, never to Nilo (`AGENTS.md`). Recall is lexical and cheap:
   memory outranks a merely important one.
 - Filters: `kind`, `tags` (all of them), `minImportance`, `includeArchived`.
 - It reads at most the 2,000 most recently edited memories of the account.
+- `titlesOnly: true` omits the `detail` field from each returned memory for a
+  short listing.
 
 What makes a memory findable is how it is written: a good title, tags and
 detail from the agent. If this stops being enough, semantic recall comes from
@@ -83,3 +100,7 @@ change.
   token's scopes) and the catalog must be registered again
   (`apps/api/src/scripts/register-capability-catalog.ts`), as for any catalog
   change.
+- After catalog changes, run the catalog registration as a one-shot with the
+  release image: `bun apps/api/dist/scripts/register-capability-catalog.js`.
+  See `.github/scripts/deploy-ecs.sh` which does this automatically after a
+  healthy rollout.

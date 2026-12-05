@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fingerprintOf, fold, type Memory, rank, textScore } from './memories.js';
+import { fingerprintOf, fold, type Memory, MEMORY_LIMITS, rank, textScore } from './memories.js';
 
 const NOW = Date.parse('2026-11-07T12:00:00Z');
 
@@ -63,5 +63,9 @@ describe('memory ranking', () => {
     const relevant = memory({ title: 'Postgres migrations run in two phases', importance: 2 });
     const important = memory({ title: 'Likes tea', importance: 5, pinned: true });
     expect(rank(relevant, words, NOW)).toBeGreaterThan(rank(important, words, NOW));
+  });
+
+  it('enforces the title max length limit', () => {
+    expect(MEMORY_LIMITS.title).toBe(120);
   });
 });

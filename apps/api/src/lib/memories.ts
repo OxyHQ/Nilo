@@ -44,6 +44,8 @@ export interface MemoryHome {
 export interface Memory {
   id: string;
   title: string;
+  /** Deprecated alias for `title`; present for one release after the rename. */
+  name?: string;
   detail: string;
   kind: string | null;
   tags: string[];
@@ -57,6 +59,8 @@ export interface Memory {
 }
 
 export interface MemoryWrite {
+  /** @deprecated Use `title` instead. `title` wins when both are given. */
+  name?: string;
   title?: string;
   detail?: string;
   kind?: string;
@@ -67,7 +71,7 @@ export interface MemoryWrite {
 }
 
 export const MEMORY_LIMITS = {
-  title: 300,
+  title: 120,
   detail: 8_000,
   tag: 40,
   tags: 12,
@@ -118,6 +122,8 @@ export function toMemory(page: PageRow, schema: DatabaseSchema): Memory {
   return {
     id: page.id,
     title: page.title,
+    // Deprecated alias for one release: same as title, then removed.
+    name: page.title,
     detail: textOf(properties, MEMORY_PROPERTY.detail),
     kind: typeof kindId === 'string' ? (kinds.get(kindId) ?? kindId) : null,
     tags: Array.isArray(tagIds)
@@ -141,13 +147,18 @@ export function toMemory(page: PageRow, schema: DatabaseSchema): Memory {
 
 function cleanWrite(write: MemoryWrite): MemoryWrite {
   const out: MemoryWrite = { ...write };
+  // Deprecated alias: `name` without `title` uses `name` as `title`.
+  if (out.title === undefined && out.name !== undefined) {
+    out.title = out.name;
+  }
+  delete out.name;
   if (out.title !== undefined) {
     out.title = out.title.trim();
     if (!out.title) throw new MemoryRejected(400, 'A memory needs a title', 'TITLE_REQUIRED');
     if (out.title.length > MEMORY_LIMITS.title) {
       throw new MemoryRejected(
         400,
-        'The title is too long: keep one atomic fact',
+        'title max 120 chars: put the full fact, dates, reasons and sources in detail',
         'TITLE_TOO_LONG',
       );
     }
@@ -238,7 +249,7 @@ async function propertiesOf(
 ): Promise<Record<string, unknown>> {
   const properties: Record<string, unknown> = {};
   if (write.title !== undefined) {
-    properties[MEMORY_PROPERTY.name] = { text: write.title };
+    properties[MEMORY_PROPERTY.title] = { text: write.title };
     properties[MEMORY_PROPERTY.fingerprint] = { text: fingerprintOf(write.title) };
   }
   if (write.detail !== undefined) properties[MEMORY_PROPERTY.detail] = { text: write.detail };
@@ -400,6 +411,8 @@ export interface RecallFilter {
   minImportance?: number;
   includeArchived?: boolean;
   limit: number;
+  /** Omit the `detail` field from results for a short listing. */
+  titlesOnly?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -471,5 +484,8 @@ export async function recallMemories(
     .map((m) => ({ m, score: rank(m, words, now) }))
     .sort((a, b) => b.score - a.score || a.m.title.localeCompare(b.m.title))
     .slice(0, filter.limit)
-    .map(({ m }) => m);
+    .map(({ m }) => {
+      // Strip detail for titles-only listing.
+      return filter.titlesOnly ? ({ ...m, detail: undefined, name: m.name } as Memory) : m;
+    });
 }

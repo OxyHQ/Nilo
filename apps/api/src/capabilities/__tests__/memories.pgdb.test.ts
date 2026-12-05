@@ -281,4 +281,91 @@ describe('memory tools', () => {
     });
     expect(views.map((view) => view.name)).toContain('All');
   });
+
+  it('rejects a title longer than 120 chars with the exact message', async () => {
+    const longTitle = 'a'.repeat(121);
+    await expect(save(USER, { title: longTitle, detail: 'some detail' })).rejects.toMatchObject({
+      message: 'title max 120 chars: put the full fact, dates, reasons and sources in detail',
+    });
+  });
+
+  it('accepts the deprecated `name` alias for `title`', async () => {
+    const result = (await save(USER, {
+      name: 'Uses deprecated name alias',
+      detail: 'Test of name alias.',
+    })) as { memory: MemoryOut };
+    expect(result.memory.title).toBe('Uses deprecated name alias');
+    // Recall by the title content works.
+    expect(await recall(USER, { query: 'deprecated name' })).toEqual([
+      'Uses deprecated name alias',
+    ]);
+    // Forget it with hard delete.
+    await executeMemoryTool(
+      'forgetMemory',
+      { idempotencyKey: key(), memoryId: result.memory.id, hard: true },
+      USER,
+    );
+  });
+
+  it('requires detail for project kind', async () => {
+    await expect(save(USER, { title: 'No detail project', kind: 'project' })).rejects.toThrow(
+      /requires a non-empty detail/,
+    );
+  });
+
+  it('requires detail for procedure kind', async () => {
+    await expect(save(USER, { title: 'No detail procedure', kind: 'procedure' })).rejects.toThrow(
+      /requires a non-empty detail/,
+    );
+  });
+
+  it('requires detail for episode kind', async () => {
+    await expect(save(USER, { title: 'No detail episode', kind: 'episode' })).rejects.toThrow(
+      /requires a non-empty detail/,
+    );
+  });
+
+  it('requires detail for decision kind', async () => {
+    await expect(save(USER, { title: 'No detail decision', kind: 'decision' })).rejects.toThrow(
+      /requires a non-empty detail/,
+    );
+  });
+
+  it('does not require detail for preference or fact kind', async () => {
+    const pref = await save(USER, { title: 'Learns Rust', kind: 'preference' });
+    expect(pref.memory.kind).toBe('Preference');
+    const fact = await save(USER, { title: 'Born in Madrid', kind: 'fact' });
+    expect(fact.memory.kind).toBe('Fact');
+  });
+
+  it('returns detail by default, and omits it with titlesOnly', async () => {
+    await save(USER, {
+      title: 'titlesOnly test',
+      detail: 'This is the detail.',
+      kind: 'fact',
+    });
+    const full = (await recall(USER, { query: 'titlesOnly', limit: 50 })) as unknown as {
+      title: string;
+      detail: string;
+    }[];
+    expect(full[0].detail).toBe('This is the detail.');
+
+    const { memories } = (await executeMemoryTool(
+      'recallMemories',
+      { query: 'titlesOnly', titlesOnly: true },
+      USER,
+    )) as { memories: unknown[] };
+    const short = memories as { title: string; detail?: string }[];
+    expect(short[0].title).toBe('titlesOnly test');
+    expect(short[0].detail).toBeUndefined();
+  });
+
+  it('accepts decision kind when detail is provided', async () => {
+    const { memory } = await save(USER, {
+      title: 'Decision on framework',
+      detail: 'Chose React over Svelte in 2026 after team voting.',
+      kind: 'decision',
+    });
+    expect(memory.kind).toBe('Decision');
+  });
 });

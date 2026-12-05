@@ -46,4 +46,38 @@ describe('Memories capability catalog', () => {
     const pages = new Set(NILO_CAPABILITY_CATALOG.tools.map((tool) => tool.name));
     expect(tools.filter((tool) => pages.has(tool.name))).toEqual([]);
   });
+
+  it('has version 1.2.0 for the title-migration changes', () => {
+    expect(MEMORIES_CAPABILITY_CATALOG.version).toBe('1.2.0');
+  });
+
+  it('has title at maxLength 120, name as deprecated alias, detail as required for some kinds', () => {
+    const fields = (
+      MEMORIES_CAPABILITY_CATALOG.tools.find((t) => t.name === 'remember') as {
+        inputSchema: { properties: Record<string, unknown> };
+      }
+    ).inputSchema.properties;
+
+    expect(fields.title.maxLength).toBe(120);
+    expect(fields.name).toBeDefined();
+    expect(fields.name.description).toContain('Deprecated');
+    expect(fields.detail.description).toContain('Required for kind project');
+  });
+
+  it('recallMemories has titlesOnly option', () => {
+    const recall = MEMORIES_CAPABILITY_CATALOG.tools.find((t) => t.name === 'recallMemories');
+    expect(recall).toBeDefined();
+    expect(
+      (recall as { inputSchema: { properties: Record<string, unknown> } }).inputSchema.properties
+        .titlesOnly,
+    ).toBeDefined();
+  });
+
+  it('includes decision kind in the description', () => {
+    const remember = MEMORIES_CAPABILITY_CATALOG.tools.find((t) => t.name === 'remember');
+    expect(
+      (remember as { inputSchema: { properties: Record<string, unknown> } }).inputSchema.properties
+        .kind.description,
+    ).toContain('decision');
+  });
 });
