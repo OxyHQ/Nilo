@@ -9,6 +9,10 @@
  *
  * Uses the real MEMORY_PROPERTY constants from lib/databases/system.ts so
  * the test and script share the same ground truth.
+ *
+ * Setup mirrors apps/api/src/capabilities/__tests__/memories.pgdb.test.ts:
+ *   ensurePersonalNotesHome (creates workspace via getDb()) → call executeMemoryTool
+ *   to lazily create the memories DB → find the DB via systemKey → seed rows.
  */
 import { and, eq, like, sql } from 'drizzle-orm';
 import { execFile } from 'node:child_process';
@@ -20,12 +24,12 @@ import {
   testDatabaseUrl,
   testScope,
 } from '../../db/__tests__/testDatabase.js';
-import { closeDb } from '../../db/client.js';
+import { closeDb, getDb } from '../../db/client.js';
 import { databases } from '../../db/schema/databases.js';
 import { pages } from '../../db/schema/pages.js';
 import { workspaces } from '../../db/schema/workspaces.js';
-import { ensureMemoryDatabase, MEMORY_PROPERTY } from '../../lib/databases/system.js';
 import { ensurePersonalNotesHome } from '../../middleware/workspace.js';
+import { MEMORY_PROPERTY } from '../../lib/databases/system.js';
 
 vi.mock('../../middleware/auth.js', () => ({
   authenticateToken: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -48,13 +52,14 @@ let previousUrl: string | undefined;
 const scope = testScope('migrate-title');
 const USER = `${scope}-user`;
 const OTHER = `${scope}-other`;
+let _keys = 0;
+const _key = () => `${scope}-setup-${++_keys}`;
 
 /** Run the migration script as a child process. */
 const runScript = (args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> =>
   new Promise((resolve) => {
     const distPath = join(
       __dirname,
-      '..',
       '..',
       '..',
       '..',
@@ -160,10 +165,28 @@ beforeAll(async () => {
   db = await getTestDb();
   previousUrl = process.env.DATABASE_URL;
   process.env.DATABASE_URL = testDatabaseUrl();
+
+  // Use getDb() (same pool that ensurePersonalNotesHome opens) to keep
+  // the workspace and memories DB on the same connection so they are
+  // visible to each other.
+  const gDb = getDb();
+
   await ensurePersonalNotesHome(USER);
-  await ensureMemoryDatabase(db, { id: USER, ownerId: USER });
   await ensurePersonalNotesHome(OTHER);
-  await ensureMemoryDatabase(db, { id: OTHER, ownerId: OTHER });
+
+  // Trigger lazy creation of memories database via the real tool (same pool).
+  // The tool internally calls ensureMemoryDatabase(getDb(), ...) which
+  // reuses the connection created by ensurePersonalNotesHome.
+  await executeMemoryTool(
+    'remember',
+    { title: 'setup', source: 'test', idempotencyKey: _key() },
+    USER,
+  );
+  await executeMemoryTool(
+    'remember',
+    { title: 'setup', source: 'test', idempotencyKey: _key() },
+    OTHER,
+  );
 });
 
 afterAll(async () => {
