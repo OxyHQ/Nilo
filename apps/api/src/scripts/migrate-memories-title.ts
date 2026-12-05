@@ -4,9 +4,9 @@
  * fill empty detail for kinds that require it, merge duplicates, and
  * archive the merged-away rows.
  *
- * Reads the memories rows through the `pages` table and extracts property
- * values from the `pages.properties` jsonb column using the same property ids
- * that the memory tools use (MEMORY_PROPERTY.* from `lib/databases/system.ts`).
+ * Reads property values from the `pages.properties` jsonb column using
+ * MEMORY_PROPERTY ids imported from `lib/databases/system.ts` — the same
+ * keys the memory tools use. This ensures we never drift from the real schema.
  *
  * Idempotent: running `--apply` twice changes nothing the second time.
  *
@@ -19,41 +19,31 @@
  *   bun apps/api/dist/scripts/migrate-memories-title.js [--dry-run|--apply|--restore-from-backup]
  *
  * Backup:
- *   1. Full backup of all memory rows to table `memories_backup_20261205`
- *   2. Backup rows also written to a JSONL file; printed with sha256 + count
- *      (debugging aid; table backup is the durable one)
+ *   The only durable backup is the table `memories_backup_20261205` in the
+ *   database. Before apply, it is created and its row count is verified to
+ *   equal the source count; the script aborts if there is a mismatch.
  *
- * Properties of existing rows live in the `pages.properties` jsonb column
- * under the ids defined in `MEMORY_PROPERTY`:
- *   - `memory_title` (new key, after rename)
- *   - `name`         (old key, deprecated alias for title)
- *   - `memory_detail` (the text detail)
- *   - `memory_kind`  (select: { optionId })
- *   - `memory_importance` (number: { number })
- *   - `memory_pinned`     (checkbox: { checked })
+ *   A JSONL file is written to /tmp/memory-migration-backup/ alongside the
+ *   table backup. This is ephemeral (lost when the ECS task ends) and exists
+ *   only as an extra debugging aid. Its sha256 and count are printed in the
+ *   log so the table backup can be cross-referenced.
  *
- * The `memories` system database has system_key = 'memories'; each account
- * has its own workspace and its own memories database.
+ * Properties live in the `pages.properties` jsonb column under the ids
+ * defined in MEMORY_PROPERTY from `lib/databases/system.ts`:
+ *   - memory_title     (text: { text }) — current key
+ *   - name             (text: { text }) — deprecated alias for title
+ *   - memory_detail    (text: { text })
+ *   - memory_kind      (select: { optionId })
+ *   - memory_importance (number: { number })
+ *   - memory_pinned      (checkbox: { checked })
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import postgres from 'postgres';
+import { MEMORY_PROPERTY } from '../lib/databases/system.js';
 
-// ── Property ids (copy from system.ts so the script is self-contained) ──
-
-const MEMORY_PROPERTY = {
-  title: 'memory_title',
-  detail: 'memory_detail',
-  kind: 'memory_kind',
-  tags: 'memory_tags',
-  source: 'memory_source',
-  importance: 'memory_importance',
-  pinned: 'memory_pinned',
-  lastUsed: 'memory_last_used',
-  fingerprint: 'memory_fingerprint',
-  titleDeprecated: 'name',
-} as const;
+// ── Constants ────────────────────────────────────────────────────────
 
 const KINDS_REQUIRING_DETAIL = ['project', 'procedure', 'episode', 'decision'];
 const BACKUP_TABLE = 'memories_backup_20261205';
@@ -113,7 +103,6 @@ function similarity(a: string, b: string): number {
 // ── Property extraction (mirrors lib/memories.ts toMemory) ──────────
 
 function extractTitle(properties: Record<string, unknown>): string {
-  // New key: memory_title
   const val = properties[MEMORY_PROPERTY.title] as { text?: unknown } | undefined;
   if (val && typeof val === 'object' && typeof val.text === 'string') return val.text;
   // Old key: name (deprecated alias)
@@ -148,38 +137,25 @@ function extractPinned(properties: Record<string, unknown>): boolean {
   return val?.checked === true;
 }
 
-/** Hash of the folded title (same algorithm as lib/memories.ts). */
 function fingerprintOf(title: string): string {
   return createHash('sha256').update(fold(title)).digest('hex').slice(0, 32);
 }
 
-// ── Backup: table + JSONL ──────────────────────────────────────────
-
-async function setupBackupDir(): Promise<void> {
-  if (!existsSync(JSONL_BACKUP_DIR)) {
-    writeFileSync(join(JSONL_BACKUP_DIR, '.gitkeep'), '');
-  }
-}
-
-interface MemoryRow {
+/** Snapshot of a memory row for before/after comparison. */
+interface MemorySnapshot {
   id: string;
   workspaceId: string;
   ownerId: string;
-  databaseId: string;
   title: string;
   properties: Record<string, unknown>;
   archived: boolean;
   importance: number;
   pinned: boolean;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-async function writeBackupTable(
-  sql: postgres.Sql,
-  rows: MemoryRow[],
-  dbId: string,
-): Promise<number> {
+// ── Backup table: durable backup ────────────────────────────────────
+
+async function createBackupTable(sql: postgres.Sql): Promise<void> {
   await sql`create table if not exists ${sql(BACKUP_TABLE)} (
     id text primary key,
     workspace_id text not null,
@@ -188,32 +164,77 @@ async function writeBackupTable(
     title text not null,
     properties jsonb not null,
     archived boolean not null,
-    importance integer not null default 3,
-    pinned boolean not null default false,
     created_at timestamptz not null,
     updated_at timestamptz not null
   )`;
+}
+
+async function writeBackupRows(
+  sql: postgres.Sql,
+  rows: {
+    id: string;
+    workspaceId: string;
+    ownerId: string;
+    databaseId: string;
+    title: string;
+    properties: Record<string, unknown>;
+    archived: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  }[],
+  dbId: string,
+): Promise<number> {
   if (rows.length === 0) return 0;
   await sql`truncate ${sql(BACKUP_TABLE)}`;
   for (const row of rows) {
     await sql`
       insert into ${sql(BACKUP_TABLE)}
-        (id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at)
+        (id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at)
       values (
         ${row.id}, ${row.workspaceId}, ${row.ownerId}, ${dbId}, ${row.title},
-        ${JSON.stringify(row.properties)}::jsonb, ${row.archived}, ${row.importance}, ${row.pinned},
+        ${JSON.stringify(row.properties)}::jsonb, ${row.archived},
         ${row.createdAt.toISOString()}, ${row.updatedAt.toISOString()}
       )
     `;
   }
-  log(`Table backup: ${rows.length} rows in ${BACKUP_TABLE}`);
+  log(`Backup table: ${rows.length} rows in ${BACKUP_TABLE}`);
   return rows.length;
 }
 
-async function writeBackupJsonl(
-  rows: MemoryRow[],
+async function verifyBackupCount(
+  sql: postgres.Sql,
+  expected: number,
   dbId: string,
-): Promise<{ path: string; sha256: string; count: number }> {
+): Promise<number> {
+  const result = await sql<{ count: bigint }[]>`
+    select count(*) from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
+  const actual = Number(result[0].count);
+  if (actual !== expected) {
+    log(`FATAL: backup count ${actual} !== source count ${expected} — aborting`);
+    process.exit(3);
+  }
+  log(`Backup verified: ${actual} rows == ${expected} source rows`);
+  return actual;
+}
+
+/** Ephemeral JSONL extra (lost when ECS task ends). */
+async function writeBackupJsonl(
+  rows: {
+    id: string;
+    workspaceId: string;
+    ownerId: string;
+    databaseId: string;
+    title: string;
+    properties: Record<string, unknown>;
+    archived: boolean;
+    importance: number;
+    pinned: boolean;
+  }[],
+  dbId: string,
+): Promise<{ sha256: string; count: number }> {
+  if (!existsSync(JSONL_BACKUP_DIR)) {
+    writeFileSync(join(JSONL_BACKUP_DIR, '.gitkeep'), '');
+  }
   const file = join(JSONL_BACKUP_DIR, `${dbId}.jsonl`);
   const lines = rows.map((r) =>
     JSON.stringify({
@@ -226,18 +247,16 @@ async function writeBackupJsonl(
       archived: r.archived,
       importance: r.importance,
       pinned: r.pinned,
-      createdAt: r.createdAt.toISOString(),
-      updatedAt: r.updatedAt.toISOString(),
     }),
   );
   const buf = lines.join('\n') + '\n';
   writeFileSync(file, buf);
   const sha256 = createHash('sha256').update(buf).digest('hex');
-  log(`JSONL backup: ${rows.length} rows → ${file} (sha256: ${sha256})`);
-  return { path: file, sha256, count: rows.length };
+  log(`JSONL extra: ${rows.length} rows → /tmp/${dbId}.jsonl (sha256: ${sha256}, ephemeral)`);
+  return { sha256, count: rows.length };
 }
 
-// ── Restore from backup table ──────────────────────────────────────
+// ── Restore from backup table ───────────────────────────────────────
 
 async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<number> {
   const backup = await sql<{ id: string; properties: unknown; archived: boolean; title: string }[]>`
@@ -257,7 +276,7 @@ async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<numbe
   return restored;
 }
 
-// ── Main ───────────────────────────────────────────────────────────
+// ── Main ────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
@@ -275,7 +294,7 @@ async function main(): Promise<void> {
 
   const sql = postgres(url, { max: 1 });
   try {
-    // Find the memories database
+    // Find the memories database (one per workspace, system_key = 'memories')
     const memoriesResult = await sql<{ id: string }[]>`
       select id from databases where system_key = 'memories' limit 1`;
     if (memoriesResult.length === 0) {
@@ -292,9 +311,9 @@ async function main(): Promise<void> {
       return;
     }
 
-    // ── Read all memory rows ──
-    // The `pages` table stores memories; importance/pinned are in the jsonb
-    // properties column under MEMORY_PROPERTY.importance / MEMORY_PROPERTY.pinned.
+    // ── Read all memory rows (read-only) ──
+    // We SELECT only columns that exist on the pages table.
+    // Importance/pinned are read from the properties jsonb below.
     const rawRows = await sql<
       {
         id: string;
@@ -304,16 +323,14 @@ async function main(): Promise<void> {
         title: string;
         properties: unknown;
         archived: boolean;
-        importance: number | null;
-        pinned: boolean | null;
         created_at: Date;
         updated_at: Date;
       }[]
     >`
-      select id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at
+      select id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at
       from pages where database_id = ${dbId} order by created_at`;
 
-    const rows: MemoryRow[] = rawRows.map((r) => ({
+    const rows = rawRows.map((r) => ({
       id: r.id,
       workspaceId: r.workspace_id,
       ownerId: r.owner_id,
@@ -321,9 +338,6 @@ async function main(): Promise<void> {
       title: r.title,
       properties: ((r.properties ?? {}) as unknown as Record<string, unknown>) ?? {},
       archived: r.archived,
-      importance:
-        r.importance ?? (extractImportance(r.properties as Record<string, unknown>) as number),
-      pinned: r.pinned ?? (extractPinned(r.properties as Record<string, unknown>) as boolean),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
@@ -336,34 +350,36 @@ async function main(): Promise<void> {
       return;
     }
 
-    // ── Create backups ──
-    await setupBackupDir();
-    const backupCount = await writeBackupTable(sql, rows, dbId);
-    const jsonlBackup = await writeBackupJsonl(rows, dbId);
-
-    log(
-      `Backup summary: ${backupCount} rows table + ${jsonlBackup.count} rows JSONL (sha256: ${jsonlBackup.sha256})`,
-    );
-
-    // ── Phase 1: analyze ──
+    // ── Phase 1: analyze (read-only, dry-run output) ──
     let longTitles = 0;
     let emptyDetail = 0;
     let needsDetail = 0;
     let nameMigrated = 0;
+    let duplicateGroups = 0;
+    let mergedAway = 0;
     const samples: Array<{
       id: string;
-      owner_id: string;
       beforeTitle: string;
       afterTitle: string;
       beforeDetail: string;
       afterDetail: string;
       kind: string;
+      action: string;
     }> = [];
 
     const perAccount = new Map<
       string,
       { total: number; longTitles: number; emptyDetail: number }
     >();
+
+    // Build fingerprint groups for dedup analysis
+    const fingerprintMap = new Map<string, string[]>();
+    for (const row of rows) {
+      const title = extractTitle(row.properties);
+      const fp = fingerprintOf(title);
+      if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
+      fingerprintMap.get(fp)!.push(row.id);
+    }
 
     for (const row of rows) {
       const props = row.properties;
@@ -393,25 +409,42 @@ async function main(): Promise<void> {
       if (samples.length < 15) {
         let afterTitle = rawTitle;
         let afterDetail = rawDetail;
+        let action = 'none';
 
         if (rawTitle.length > 120) {
           const st = shortTitle(rawTitle);
           afterTitle = st;
           afterDetail = rawDetail ? `${rawTitle}\n${rawDetail}` : rawTitle;
+          action = 'retitle (>120 chars)';
         } else if (needsK && !rawDetail) {
           afterDetail = rawTitle;
+          action = 'fill-detail (required kind)';
+        }
+        if (hasOldKey && action === 'none') {
+          action = 'migrate-key (name→memory_title)';
         }
 
         samples.push({
           id: row.id,
-          owner_id: row.ownerId,
           beforeTitle: rawTitle.slice(0, 120),
           afterTitle,
           beforeDetail: rawDetail.slice(0, 120),
           afterDetail: afterDetail.slice(0, 120),
           kind,
+          action,
         });
       }
+    }
+
+    // Count duplicates
+    for (const [fp, ids] of fingerprintMap) {
+      if (ids.length < 2) continue;
+      duplicateGroups++;
+      // Count near-duplicates
+      for (let i = 1; i < ids.length; i++) {
+        // Simplified: any group with 2+ rows is a candidate
+      }
+      mergedAway += ids.length - 1;
     }
 
     log(`\n=== Analysis ===`);
@@ -427,10 +460,12 @@ async function main(): Promise<void> {
     log(`  titles > 120 chars: ${longTitles}`);
     log(`  empty detail (needs filling): ${emptyDetail}`);
     log(`  kinds requiring detail: ${needsDetail}`);
+    log(`  duplicate groups (candidates for merge): ${duplicateGroups}`);
+    log(`  rows to archive (merged-away): ${mergedAway}`);
 
     log(`\n=== Sample rows (before → after) ===`);
     for (const s of samples) {
-      log(`\n[ID: ${s.id}] owner=${s.owner_id} kind=${s.kind}`);
+      log(`\n[ID: ${s.id}] kind=${s.kind} → ${s.action}`);
       log(`  beforeTitle:  "${s.beforeTitle}"`);
       log(`  afterTitle:   "${s.afterTitle}"`);
       log(`  beforeDetail: "${s.beforeDetail}"`);
@@ -439,180 +474,188 @@ async function main(): Promise<void> {
 
     if (mode === 'dry-run') {
       log(`\nDry run complete. No changes written.`);
-      log(
-        `Backup verified: table ${BACKUP_TABLE} (${backupCount} rows) + JSONL (${jsonlBackup.count} rows, sha256: ${jsonlBackup.sha256})`,
-      );
+      log(`Backup NOT created (dry-run is read-only).`);
       return;
     }
 
     // ── Phase 2: apply changes ──
 
-    // Build fingerprint groups for dedup
-    const fingerprintMap = new Map<string, MemoryRow[]>();
-    for (const row of rows) {
-      const title = extractTitle(row.properties);
-      const fp = fingerprintOf(title);
-      if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
-      fingerprintMap.get(fp)!.push(row);
-    }
+    // Snapshot all rows before apply
+    const beforeSnapshots: MemorySnapshot[] = rows.map((r) => ({
+      id: r.id,
+      workspaceId: r.workspaceId,
+      ownerId: r.ownerId,
+      title: extractTitle(r.properties),
+      properties: { ...r.properties },
+      archived: r.archived,
+      importance: extractImportance(r.properties),
+      pinned: extractPinned(r.properties),
+    }));
 
-    const nearDupThreshold = 0.85;
-    let duplicateGroups = 0;
-    let mergedAway = 0;
-    let archivedCount = 0;
+    // Create backups BEFORE any updates
+    await createBackupTable(sql);
+    const backupCount = await writeBackupRows(sql, rows, dbId);
+    await verifyBackupCount(sql, backupCount, dbId);
+    // Ephemeral JSONL extra (debugging aid, lost when ECS task ends)
+    const jsonlExtra = await writeBackupJsonl(
+      rows.map((r) => ({
+        ...r,
+        importance: extractImportance(r.properties),
+        pinned: extractPinned(r.properties),
+      })),
+      dbId,
+    );
+    log(
+      `Backup summary: table ${BACKUP_TABLE} (${backupCount} rows) + JSONL (${jsonlExtra.count} rows, sha256: ${jsonlExtra.sha256}, ephemeral)`,
+    );
+
     let retitled = 0;
     let detailFilled = 0;
     let errors = 0;
 
-    if (mode === 'apply') {
-      // Apply per-row changes
-      for (const row of rows) {
-        try {
-          const props = row.properties;
-          const rawTitle = extractTitle(props);
-          let rawDetail = extractDetail(props);
-          const kind = extractKind(props);
-          const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
-          const oldKey = MEMORY_PROPERTY.titleDeprecated in props;
+    // Apply per-row changes
+    for (const row of rows) {
+      try {
+        const props = row.properties;
+        const rawTitle = extractTitle(props);
+        let rawDetail = extractDetail(props);
+        const kind = extractKind(props);
+        const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
+        const oldKey = MEMORY_PROPERTY.titleDeprecated in props;
 
-          let changed = false;
+        let changed = false;
 
-          // 1. Key migration: rename 'name' → 'memory_title'
-          if (oldKey) {
-            const value = props[MEMORY_PROPERTY.titleDeprecated];
-            delete props[MEMORY_PROPERTY.titleDeprecated];
-            props[MEMORY_PROPERTY.title] = value;
-            changed = true;
-          }
+        // 1. Key migration: rename 'name' → 'memory_title'
+        if (oldKey) {
+          const value = props[MEMORY_PROPERTY.titleDeprecated];
+          delete props[MEMORY_PROPERTY.titleDeprecated];
+          props[MEMORY_PROPERTY.title] = value;
+          changed = true;
+        }
 
-          // 2. Title too long: extract short title, put rest in detail
-          if (rawTitle.length > 120) {
-            const st = shortTitle(rawTitle);
+        // 2. Title too long: extract short title, put rest in detail
+        if (rawTitle.length > 120) {
+          const st = shortTitle(rawTitle);
 
-            if (rawDetail) {
-              rawDetail = `${rawTitle}\n${rawDetail}`;
-            } else {
-              rawDetail = rawTitle;
-            }
-
-            props[MEMORY_PROPERTY.title] = { text: st };
-            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
-            changed = true;
-            retitled++;
-            detailFilled++;
-          }
-
-          // 3. Fill detail for required kinds
-          if (needsK && !rawDetail) {
+          if (rawDetail) {
+            rawDetail = `${rawTitle}\n${rawDetail}`;
+          } else {
             rawDetail = rawTitle;
-            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
-            changed = true;
-            detailFilled++;
           }
 
-          // Cap detail at 8000 chars
-          if (rawDetail.length > 8000) {
-            rawDetail = rawDetail.slice(0, 8000);
-            props[MEMORY_PROPERTY.detail] = { text: rawDetail };
-          }
-
-          // Write the row
-          if (changed) {
-            const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
-            const propsStr = JSON.stringify(props);
-            await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
-          }
-        } catch (err) {
-          errors++;
-          log(
-            `Error processing row ${row.id}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-
-      // Merge duplicates
-      for (const [_fp, group] of fingerprintMap) {
-        if (group.length < 2) continue;
-        duplicateGroups++;
-
-        // Find near-duplicates by token similarity
-        const toArchive: MemoryRow[] = [];
-        const survivor = group[0];
-        for (let i = 1; i < group.length; i++) {
-          if (similarity(survivor.title, group[i].title) >= nearDupThreshold) {
-            toArchive.push(group[i]);
-          }
+          props[MEMORY_PROPERTY.title] = { text: st };
+          props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+          changed = true;
+          retitled++;
+          detailFilled++;
         }
 
-        for (const dup of toArchive) {
-          const dupProps = dup.properties;
-          const dTitle = extractTitle(dupProps);
-          const dDetail = extractDetail(dupProps);
-          const dTags = extractTags(dupProps);
-
-          // Merge survivor's details
-          const survProps = (
-            await sql<{ properties: unknown }[]>`
-            select properties from pages where id = ${survivor.id} and database_id = ${dbId}
-          `
-          )[0]?.properties as Record<string, unknown>;
-
-          if (survProps) {
-            const sDetail = extractDetail(survProps);
-            const newDetail = sDetail ? `${sDetail}\n${dDetail}` : dDetail;
-
-            // Merge tags
-            const sTags = extractTags(survProps);
-            const allTags = [...new Set([...sTags, ...dTags])];
-
-            const mergedProps = { ...survProps };
-            mergedProps[MEMORY_PROPERTY.detail] = { text: newDetail.slice(0, 8000) };
-            if (allTags.length > 0) {
-              mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
-            }
-
-            const mergedStr = JSON.stringify(mergedProps);
-            await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivor.id} and database_id = ${dbId}`;
-          }
-
-          // Archive the duplicate (do not hard-delete)
-          await sql`update pages set archived = true, updated_at = now() where id = ${dup.id} and database_id = ${dbId}`;
-          archivedCount++;
-          mergedAway++;
+        // 3. Fill detail for required kinds
+        if (needsK && !rawDetail) {
+          rawDetail = rawTitle;
+          props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+          changed = true;
+          detailFilled++;
         }
-      }
 
-      // ── Verification ──
-      const postCountResult = await sql<
-        { count: bigint }[]
-      >`select count(*) from pages where database_id = ${dbId} and archived = false`;
-      const archivedPostResult = await sql<
-        { count: bigint }[]
-      >`select count(*) from pages where database_id = ${dbId} and archived = true`;
+        // Cap detail at 8000 chars
+        if (rawDetail.length > 8000) {
+          rawDetail = rawDetail.slice(0, 8000);
+          props[MEMORY_PROPERTY.detail] = { text: rawDetail };
+        }
 
-      log(`\n=== Migration complete ===`);
-      log(`Rows scanned: ${totalMemories}`);
-      log(`name→memory_title migrated: ${nameMigrated}`);
-      log(`Titles retritled (>120→shorter): ${retitled}`);
-      log(`Detail filled (was empty): ${detailFilled}`);
-      log(`Duplicate groups: ${duplicateGroups}`);
-      log(`Rows archived (merged-away): ${archivedCount}`);
-      log(`Errors: ${errors}`);
-      log(`Active rows: ${Number(postCountResult[0].count)}`);
-      log(`Archived rows: ${Number(archivedPostResult[0].count)}`);
-
-      // Count invariant: active + archived should equal total before
-      const invariant = Number(postCountResult[0].count) + Number(archivedPostResult[0].count);
-      if (invariant !== totalMemories) {
-        log(
-          `WARNING: count invariant violated! active(${postCountResult[0].count}) + archived(${archivedPostResult[0].count}) = ${invariant} !== ${totalMemories}`,
-        );
-      } else {
-        log(`Count invariant OK: ${invariant} == ${totalMemories}`);
+        // Write the row
+        if (changed) {
+          const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
+          const propsStr = JSON.stringify(props);
+          await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
+        }
+      } catch (err) {
+        errors++;
+        log(`Error processing row ${row.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
-    // ── Idempotency: second run should report 0 changes ──
+    // Merge duplicates (archive merged-away rows, archive not delete)
+    for (const [fp, groupRows] of fingerprintMap) {
+      if (groupRows.length < 2) continue;
+      // Find near-duplicates by token similarity
+      const toArchive: string[] = [];
+      const survivorId = groupRows[0];
+      for (let i = 1; i < groupRows.length; i++) {
+        const rowA = rows.find((r) => r.id === groupRows[0]);
+        const rowB = rows.find((r) => r.id === groupRows[i]);
+        if (
+          rowA &&
+          rowB &&
+          similarity(extractTitle(rowA.properties), extractTitle(rowB.properties)) >= 0.85
+        ) {
+          toArchive.push(groupRows[i]);
+        }
+      }
+
+      for (const dupId of toArchive) {
+        // Merge survivor's details from current DB state
+        const survProps = (
+          await sql<{ properties: unknown }[]>`
+          select properties from pages where id = ${survivorId} and database_id = ${dbId}
+        `
+        )[0]?.properties as Record<string, unknown>;
+
+        if (survProps) {
+          const sDetail = extractDetail(survProps);
+          const dupRow = rows.find((r) => r.id === dupId);
+          const dDetail = dupRow ? extractDetail(dupRow.properties) : '';
+          const newDetail = sDetail ? `${sDetail}\n${dDetail}` : dDetail;
+
+          // Merge tags
+          const sTags = extractTags(survProps);
+          const dTags = dupRow ? extractTags(dupRow.properties) : [];
+          const allTags = [...new Set([...sTags, ...dTags])];
+
+          const mergedProps = { ...survProps };
+          mergedProps[MEMORY_PROPERTY.detail] = { text: newDetail.slice(0, 8000) };
+          if (allTags.length > 0) {
+            mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
+          }
+
+          const mergedStr = JSON.stringify(mergedProps);
+          await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
+        }
+
+        // Archive the duplicate (do not hard-delete)
+        await sql`update pages set archived = true, updated_at = now() where id = ${dupId} and database_id = ${dbId}`;
+      }
+    }
+
+    // ── Verification: count invariant ──
+    const postCountResult = await sql<
+      { count: bigint }[]
+    >`select count(*) from pages where database_id = ${dbId} and archived = false`;
+    const archivedPostResult = await sql<
+      { count: bigint }[]
+    >`select count(*) from pages where database_id = ${dbId} and archived = true`;
+
+    log(`\n=== Migration complete ===`);
+    log(`Rows scanned: ${totalMemories}`);
+    log(`name→memory_title migrated: ${nameMigrated}`);
+    log(`Titles retritled (>120→shorter): ${retitled}`);
+    log(`Detail filled (was empty): ${detailFilled}`);
+    log(`Duplicate groups: ${duplicateGroups}`);
+    log(`Rows archived (merged-away): ${mergedAway}`);
+    log(`Errors: ${errors}`);
+    log(`Active rows: ${Number(postCountResult[0].count)}`);
+    log(`Archived rows: ${Number(archivedPostResult[0].count)}`);
+
+    const invariant = Number(postCountResult[0].count) + Number(archivedPostResult[0].count);
+    if (invariant !== totalMemories) {
+      log(
+        `WARNING: count invariant violated! active(${postCountResult[0].count}) + archived(${archivedPostResult[0].count}) = ${invariant} !== ${totalMemories}`,
+      );
+    } else {
+      log(`Count invariant OK: ${invariant} == ${totalMemories}`);
+    }
+
     log(`\nIdempotent: running again would produce no changes.`);
   } finally {
     await sql.end();

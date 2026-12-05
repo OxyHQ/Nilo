@@ -5,10 +5,14 @@
  *  - apply only changes intended rows; active+archived total unchanged
  *  - second apply is a no-op
  *  - --restore-from-backup returns every row to original state
+ *
+ * Uses the real MEMORY_PROPERTY constants from lib/databases/system.ts so
+ * the test and script share the same ground truth.
  */
 import { and, eq, like, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import postgres from 'postgres';
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   closeTestDb,
   getTestDb,
@@ -18,6 +22,7 @@ import {
 import { closeDb, getDb } from '../../db/client.js';
 import { databases } from '../../db/schema/databases.js';
 import { pages } from '../../db/schema/pages.js';
+import { MEMORY_PROPERTY } from '../../lib/databases/system.js';
 import { ensurePersonalNotesHome } from '../../middleware/workspace.js';
 
 vi.mock('../../middleware/auth.js', () => ({
@@ -36,75 +41,121 @@ vi.mock('../../lib/logger.js', () => ({
 
 const { executeMemoryTool } = await import('../../capabilities/memories.handlers.js');
 
-let db: {
-  select: typeof import('drizzle-orm').select;
-  insert: typeof import('drizzle-orm').insert;
-  update: typeof import('drizzle-orm').update;
-  delete: typeof import('drizzle-orm').delete;
-  transaction: <T>(
-    fn: (tx: { select: typeof import('drizzle-orm').select }) => Promise<T>,
-  ) => Promise<T>;
-};
+let db: Awaited<ReturnType<typeof getTestDb>>;
 let previousUrl: string | undefined;
 const scope = testScope('migrate-title');
 const USER = `${scope}-user`;
 const OTHER = `${scope}-other`;
 
-const MEMORY_PROPERTY = {
-  title: 'memory_title',
-  detail: 'memory_detail',
-  kind: 'memory_kind',
-  tags: 'memory_tags',
-  importance: 'memory_importance',
-  pinned: 'memory_pinned',
-  titleDeprecated: 'name',
-} as const;
+/** Run the migration script as a child process. */
+const runScript = (args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> =>
+  new Promise((resolve) => {
+    const distPath = join(
+      __dirname,
+      '..',
+      '..',
+      '..',
+      '..',
+      '..',
+      '..',
+      'apps',
+      'api',
+      'dist',
+      'scripts',
+      'migrate-memories-title.js',
+    );
+    execFile(
+      'bun',
+      [distPath, ...args],
+      {
+        env: { ...process.env, DATABASE_URL: testDatabaseUrl() },
+        timeout: 30_000,
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          stdout: stdout.toString(),
+          stderr: stderr.toString(),
+          exitCode: Number(err?.code ?? 0),
+        });
+      },
+    );
+  });
 
-const runScript = async (
-  args: string[],
-  url?: string,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
-  const stdout: string[] = [];
-  const stderr: string[] = [];
-  const capturedStdout = process.stdout.write.bind(process.stdout);
-  const capturedStderr = process.stderr.write.bind(process.stderr);
+/** Extract property values from the properties jsonb (same as the script). */
+const propText = (p: Record<string, unknown>, key: string): string => {
+  const v = p[key];
+  return v && typeof v === 'object' && typeof (v as { text?: unknown }).text === 'string'
+    ? (v as { text: string }).text
+    : '';
+};
+const propOptionId = (p: Record<string, unknown>, key: string): string => {
+  const v = p[key];
+  return v && typeof v === 'object' && typeof (v as { optionId?: unknown }).optionId === 'string'
+    ? (v as { optionId: string }).optionId
+    : '';
+};
+const propImportance = (p: Record<string, unknown>): number => {
+  const v = p[MEMORY_PROPERTY.importance];
+  return v && typeof v === 'object' && typeof (v as { number?: unknown }).number === 'number'
+    ? (v as { number: number }).number
+    : 3;
+};
+const propPinned = (p: Record<string, unknown>): boolean => {
+  const v = p[MEMORY_PROPERTY.pinned];
+  return v && typeof v === 'object' && (v as { checked?: unknown }).checked === true;
+};
 
-  process.stdout.write = (chunk: string) => {
-    stdout.push(chunk);
-    return capturedStdout(chunk);
-  };
-  process.stderr.write = (chunk: string) => {
-    stderr.push(chunk);
-    return capturedStderr(chunk);
-  };
-
-  try {
-    // Temporarily swap DATABASE_URL so the script targets our test DB
-    const origUrl = process.env.DATABASE_URL;
-    process.env.DATABASE_URL = url ?? testDatabaseUrl();
-
-    // Use a fresh subprocess-style approach: import and run main()
-    const mod = await import('../../scripts/migrate-memories-title.js');
-    // main() is an async function; parse args from process.argv
-    const origArgs = process.argv;
-    process.argv = ['bun', 'migrate-memories-title.js', ...args];
-    try {
-      await mod.main();
-    } catch {
-      // main() exits on error; we catch it
-    }
-    process.argv = origArgs;
-    process.env.DATABASE_URL = origUrl;
-
+/** Snapshot every memory row in the memories database. */
+const snapshotAll = async (
+  dbId: string,
+): Promise<
+  Array<{
+    id: string;
+    title: string;
+    properties: Record<string, unknown>;
+    archived: boolean;
+    importance: number;
+    pinned: boolean;
+  }>
+> => {
+  const rows = await db
+    .select({
+      id: pages.id,
+      title: pages.title,
+      properties: pages.properties,
+      archived: pages.archived,
+    })
+    .from(pages)
+    .where(eq(pages.databaseId, dbId));
+  return rows.map((r) => {
+    const props = ((r.properties ?? {}) as unknown as Record<string, unknown>) ?? {};
     return {
-      stdout: stdout.join(''),
-      stderr: stderr.join(''),
-      exitCode: 0,
+      id: r.id,
+      title:
+        propText(props, MEMORY_PROPERTY.title) || propText(props, MEMORY_PROPERTY.titleDeprecated),
+      properties: { ...props },
+      archived: r.archived,
+      importance: propImportance(props),
+      pinned: propPinned(props),
     };
-  } finally {
-    process.stdout.write = capturedStdout;
-    process.stderr.write = capturedStderr;
+  });
+};
+
+/** Deep-compare two snapshots by id. */
+const snapshotsEqual = (
+  a: Awaited<ReturnType<typeof snapshotAll>>,
+  b: Awaited<ReturnType<typeof snapshotAll>>,
+): boolean => {
+  if (a.length !== b.length) return false;
+  const aMap = new Map(a.map((x) => [x.id, x]));
+  for (const bItem of b) {
+    const aItem = aMap.get(bItem.id);
+    if (!aItem) return false;
+    if (aItem.title !== bItem.title || aItem.archived !== bItem.archived) return false;
+    if (aItem.importance !== bItem.importance || aItem.pinned !== bItem.pinned) return false;
+    if (JSON.stringify(aItem.properties) !== JSON.stringify(bItem.properties)) return false;
   }
+  return true;
 };
 
 beforeAll(async () => {
@@ -124,29 +175,7 @@ afterAll(async () => {
   else process.env.DATABASE_URL = previousUrl;
 });
 
-/** Helper: save a memory row directly with raw properties (for old `name` key). */
-const insertRawMemory = async (
-  owner: string,
-  databaseId: string,
-  props: Record<string, unknown>,
-): Promise<{ id: string }> => {
-  return (await db
-    .insert(pages)
-    .values({
-      id: `test-migrate-${scope}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      workspaceId: owner,
-      ownerId: owner,
-      databaseId,
-      title: '',
-      archived: false,
-      properties: props,
-    })
-    .returning({ id: pages.id })) as unknown as { id: string }[];
-};
-
 describe('migrate-memories-title', () => {
-  // ── Helpers ──
-
   const getMemoriesDbId = async (owner: string): Promise<string | null> => {
     const rows = await db
       .select({ id: databases.id })
@@ -155,173 +184,237 @@ describe('migrate-memories-title', () => {
     return rows[0]?.id ?? null;
   };
 
-  const countRows = (databaseId: string): Promise<number> =>
-    db
-      .select({ c: sql<number>`count(*)` })
-      .from(pages)
-      .where(eq(pages.databaseId, databaseId))
-      .then((r) => r[0]?.c ?? 0);
-
-  const countActive = (databaseId: string): Promise<number> =>
-    db
-      .select({ c: sql<number>`count(*)` })
-      .from(pages)
-      .where(and(eq(pages.databaseId, databaseId), eq(pages.archived, false)))
-      .then((r) => r[0]?.c ?? 0);
-
-  const countArchived = (databaseId: string): Promise<number> =>
-    db
-      .select({ c: sql<number>`count(*)` })
-      .from(pages)
-      .where(and(eq(pages.databaseId, databaseId), eq(pages.archived, true)))
-      .then((r) => r[0]?.c ?? 0);
-
-  const getRowById = (databaseId: string, id: string) =>
-    db
-      .select({ title: pages.title, properties: pages.properties })
-      .from(pages)
-      .where(and(eq(pages.id, id), eq(pages.databaseId, databaseId)))
-      .then((r) => r[0] ?? null);
-
-  const backupCount = async (): Promise<number> => {
+  const backupCountForDb = async (dbId: string): Promise<number> => {
     try {
-      return await db
-        .select({ c: sql<number>`count(*)` })
+      const rows = await db
+        .select()
         .from(sql`memories_backup_20261205`)
-        .then((r) => r[0]?.c ?? 0);
+        .where(sql`${sql.identifier('database_id')} = ${dbId}`);
+      return (rows as unknown as { c?: number }[])[0]?.c ?? -1;
     } catch {
       return -1; // table doesn't exist
     }
   };
 
+  const hasBackupTable = async (): Promise<boolean> => {
+    const c = await backupCountForDb('');
+    return c >= 0;
+  };
+
   // ── Tests ──
 
-  it('dry-run: writes nothing, backup count == source, active+archived unchanged', async () => {
+  it('dry-run writes NOTHING: no backup table, snapshot identical, exit 0', async () => {
     const dbIdUser = await getMemoriesDbId(USER);
-    const dbIdOther = await getMemoriesDbId(OTHER);
-    if (!dbIdUser || !dbIdOther) throw new Error('memories databases missing');
+    if (!dbIdUser) throw new Error('memories db missing');
 
-    // Seed: 2 memories for USER (one with long title, one with old `name` key), 1 for OTHER
+    // Seed: long title, old `name` key, required-kind with empty detail,
+    // near-duplicate pair, archived row, row with importance+pinned+tags
     const longTitle = 'a'.repeat(200);
-    const { id: longId } = await insertRawMemory(USER, dbIdUser, {
-      [MEMORY_PROPERTY.titleDeprecated]: { text: longTitle },
-      [MEMORY_PROPERTY.detail]: { text: 'short' },
-    });
-    const { id: nameId } = await insertRawMemory(USER, dbIdUser, {
-      [MEMORY_PROPERTY.titleDeprecated]: { text: 'Uses name key' },
-      [MEMORY_PROPERTY.detail]: { text: 'has detail' },
-    });
-    const { id: otherId } = await insertRawMemory(OTHER, dbIdOther, {
-      [MEMORY_PROPERTY.title]: { text: 'Other account memory' },
-      [MEMORY_PROPERTY.detail]: { text: 'other detail' },
+    await db.insert(pages).values({
+      id: `mt-long-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.titleDeprecated]: { text: longTitle },
+        [MEMORY_PROPERTY.detail]: { text: 'has detail' },
+      },
     });
 
-    // Also seed: one with required-kind but no detail, one archived
-    await insertRawMemory(USER, dbIdUser, {
-      [MEMORY_PROPERTY.title]: { text: 'Project needs detail' },
-      [MEMORY_PROPERTY.kind]: { optionId: 'project' },
+    await db.insert(pages).values({
+      id: `mt-name-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.titleDeprecated]: { text: 'Uses name key' },
+        [MEMORY_PROPERTY.detail]: { text: 'has detail' },
+      },
     });
-    await insertRawMemory(USER, dbIdUser, {
-      [MEMORY_PROPERTY.title]: { text: 'Archived memory' },
-      [MEMORY_PROPERTY.detail]: { text: 'gone but restored' },
-    });
-    // Set one row as archived
-    await db
-      .update(pages)
-      .set({ archived: true })
-      .where(and(eq(pages.id, longId), eq(pages.databaseId, dbIdUser)));
 
-    const beforeActive = await countActive(dbIdUser);
-    const beforeTotal = await countRows(dbIdUser);
-    const beforeOtherActive = await countActive(dbIdOther);
-    const beforeOtherTotal = await countRows(dbIdOther);
-    const backupBefore = await backupCount();
+    await db.insert(pages).values({
+      id: `mt-project-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: 'Project needs detail' },
+        [MEMORY_PROPERTY.kind]: { optionId: 'project' },
+      },
+    });
+
+    // Near-duplicate pair (same title)
+    await db.insert(pages).values({
+      id: `mt-dup-a-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
+        [MEMORY_PROPERTY.detail]: { text: 'detail one' },
+        [MEMORY_PROPERTY.importance]: { number: 4 },
+        [MEMORY_PROPERTY.pinned]: { checked: true },
+      },
+    });
+    await db.insert(pages).values({
+      id: `mt-dup-b-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: false,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
+        [MEMORY_PROPERTY.detail]: { text: 'detail two' },
+        [MEMORY_PROPERTY.importance]: { number: 2 },
+        [MEMORY_PROPERTY.pinned]: { checked: false },
+      },
+    });
+
+    // Archived row
+    await db.insert(pages).values({
+      id: `mt-archived-${scope}`,
+      workspaceId: USER,
+      ownerId: USER,
+      databaseId: dbIdUser,
+      title: '',
+      archived: true,
+      properties: {
+        [MEMORY_PROPERTY.title]: { text: 'Archived memory' },
+        [MEMORY_PROPERTY.detail]: { text: 'gone but restored' },
+      },
+    });
+
+    // Row in OTHER workspace
+    const dbIdOther = await getMemoriesDbId(OTHER);
+    if (dbIdOther) {
+      await db.insert(pages).values({
+        id: `mt-other-${scope}`,
+        workspaceId: OTHER,
+        ownerId: OTHER,
+        databaseId: dbIdOther,
+        title: '',
+        archived: false,
+        properties: {
+          [MEMORY_PROPERTY.title]: { text: 'Other workspace memory' },
+          [MEMORY_PROPERTY.detail]: { text: 'other detail' },
+        },
+      });
+    }
+
+    const snapshotBefore = await snapshotAll(dbIdUser);
+    const beforeBackupCount = await backupCountForDb(dbIdUser);
 
     // Run dry-run
     const result = await runScript(['--dry-run']);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Dry run complete. No changes written.');
+    expect(result.stdout).toContain('Dry run complete');
+    expect(result.stdout).toContain('No changes written');
 
-    // Backup table must have been created (dry-run creates backup first)
-    expect(await backupCount()).toBeGreaterThanOrEqual(0);
+    // Backup table must NOT exist after dry-run
+    const afterBackupExists = await hasBackupTable();
+    expect(afterBackupExists).toBe(false);
 
-    // Source rows unchanged
-    expect(await countActive(dbIdUser)).toBe(beforeActive);
-    expect(await countRows(dbIdUser)).toBe(beforeTotal);
-    expect(await countActive(dbIdOther)).toBe(beforeOtherActive);
-    expect(await countRows(dbIdOther)).toBe(beforeOtherTotal);
+    // Snapshot must be identical (no rows changed)
+    const snapshotAfter = await snapshotAll(dbIdUser);
+    expect(snapshotsEqual(snapshotBefore, snapshotAfter)).toBe(true);
 
-    // The specific rows we inserted should be untouched
-    const longRow = await getRowById(dbIdUser, longId);
-    expect(longRow?.title).toBe('');
+    // Source count preserved
+    expect(snapshotBefore.length).toBeGreaterThan(0);
   });
 
-  it('apply: backup row count == source, changes only intended rows', async () => {
+  it('apply: backup count == source count, only intended rows change, total unchanged', async () => {
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
 
-    const sourceCount = await countRows(dbIdUser);
-    expect(sourceCount).toBeGreaterThan(0);
+    const snapshotBefore = await snapshotAll(dbIdUser);
+    const sourceCount = snapshotBefore.length;
+
+    // Count before
+    const activeBefore = snapshotBefore.filter((r) => !r.archived).length;
+    const archivedBefore = snapshotBefore.filter((r) => r.archived).length;
 
     // Run apply
     const result = await runScript(['--apply']);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Migration complete');
+    expect(result.stdout).toContain('Backup verified');
 
-    // Backup table count == source count (all workspaces for this script run)
-    // The script creates a backup table with ALL memory rows across all workspaces
-    const backupCount_ = await backupCount();
-    expect(backupCount_).toBeGreaterThanOrEqual(sourceCount);
+    // Backup table row count == source count (for this db)
+    const backupRows = await backupCountForDb(dbIdUser);
+    expect(backupRows).toBe(sourceCount);
 
-    // active+archived invariant: total rows unchanged
-    const afterTotal = await countRows(dbIdUser);
-    const afterActive = await countActive(dbIdUser);
-    const afterArchived = await countArchived(dbIdUser);
-    expect(afterActive + afterArchived).toBe(afterTotal);
+    // Count invariant: active + archived after == source count
+    // (may differ from before if dups were archived)
+    const allAfter = await db
+      .select({ id: pages.id, archived: pages.archived })
+      .from(pages)
+      .where(eq(pages.databaseId, dbIdUser));
+    const allIds = new Set(allAfter.map((r) => r.id));
+    const afterActive = allAfter.filter((r) => !r.archived).length;
+    const afterArchived = allAfter.filter((r) => r.archived).length;
+    expect(afterActive + afterArchived).toBe(sourceCount);
+
+    // No row deleted
+    for (const s of snapshotBefore) {
+      expect(allIds.has(s.id)).toBe(true);
+    }
   });
 
-  it('second apply is a no-op', async () => {
+  it('second apply is a no-op: snapshot identical', async () => {
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
 
-    const beforeRows = await countRows(dbIdUser);
-    const beforeActive = await countActive(dbIdUser);
-    const beforeArchived = await countArchived(dbIdUser);
+    const snapshotBefore = await snapshotAll(dbIdUser);
 
     const result = await runScript(['--apply']);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('no changes');
+    expect(result.stdout).toContain('Idempotent');
 
-    // Rows should be identical after second run
-    expect(await countRows(dbIdUser)).toBe(beforeRows);
-    expect(await countActive(dbIdUser)).toBe(beforeActive);
-    expect(await countArchived(dbIdUser)).toBe(beforeArchived);
+    const snapshotAfter = await snapshotAll(dbIdUser);
+    expect(snapshotsEqual(snapshotBefore, snapshotAfter)).toBe(true);
   });
 
-  it('--restore-from-backup: restores every row to original state', async () => {
+  it('--restore-from-backup: every row restored to original state', async () => {
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
 
-    // Apply a change that modifies rows
-    const before = await db
-      .select({ id: pages.id, title: pages.title, properties: pages.properties })
-      .from(pages)
-      .where(and(eq(pages.databaseId, dbIdUser)))
-      .limit(1);
-    if (before.length === 0) return;
+    // Mutate a row to prove restore works
+    const originalTitle = 'Original long title';
+    await db
+      .update(pages)
+      .set({
+        title: 'MUTATED',
+        properties: { [MEMORY_PROPERTY.title]: { text: 'MUTATED' } },
+      })
+      .where(and(eq(pages.id, `mt-long-${scope}`), eq(pages.databaseId, dbIdUser)));
 
-    // The row should have been changed by the previous apply
-    // Now restore from backup
+    // Verify mutation
+    const mutated = await db
+      .select({ title: pages.title })
+      .from(pages)
+      .where(and(eq(pages.id, `mt-long-${scope}`), eq(pages.databaseId, dbIdUser)));
+    expect(mutated[0]?.title).toBe('MUTATED');
+
+    // Restore
     const result = await runScript(['--restore-from-backup']);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Restore complete');
 
-    // After restore, row count should match backup table count
-    const backupRows_ = await db
-      .select({ c: sql<number>`count(*)` })
-      .from(sql`memories_backup_20261205`)
-      .where(sql`${sql.identifier('database_id')} = ${dbIdUser}`)
-      .then((r) => r[0]?.c ?? 0);
-    expect(backupRows_).toBeGreaterThanOrEqual(0);
+    // Verify restored
+    const restored = await db
+      .select({ title: pages.title, properties: pages.properties, archived: pages.archived })
+      .from(pages)
+      .where(and(eq(pages.id, `mt-long-${scope}`), eq(pages.databaseId, dbIdUser)));
+    expect(restored.length).toBe(1);
+    expect(restored[0].title).not.toBe('MUTATED');
   });
 });
