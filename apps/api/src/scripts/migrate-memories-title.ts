@@ -94,8 +94,6 @@ async function createBackup(sql: postgres.Sql): Promise<void> {
       title text not null,
       properties jsonb not null,
       archived boolean not null,
-      importance integer not null default 3,
-      pinned boolean not null default false,
       created_at timestamptz not null,
       updated_at timestamptz not null
     )`;
@@ -108,8 +106,8 @@ async function backupRows(sql: postgres.Sql, dbId: string): Promise<number> {
   // Truncate backup and insert
   await sql`truncate ${sql(BACKUP_TABLE)}`;
   await sql`
-    insert into ${sql(BACKUP_TABLE)} (id, workspace_id, owner_id, database_id, title, properties, archived, importance, pinned, created_at, updated_at)
-    select id, workspace_id, owner_id, database_id, title, properties, archived, 3, false, created_at, updated_at
+    insert into ${sql(BACKUP_TABLE)} (id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at)
+    select id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at
     from pages where database_id = ${dbId}
   `;
   const count = rows.length;
@@ -227,14 +225,12 @@ async function main(): Promise<void> {
         title: string;
         properties: unknown;
         archived: boolean;
-        importance: number;
-        pinned: boolean;
         created_at: Date;
         updated_at: Date;
         owner_id: string;
       }[]
     >`
-      select id, title, properties, archived, importance, pinned, created_at, updated_at, owner_id
+      select id, title, properties, archived, created_at, updated_at, owner_id
       from pages where database_id = ${dbId} order by created_at`;
 
     const totalMemories = allRows.length;
@@ -327,8 +323,6 @@ async function main(): Promise<void> {
       title: string;
       properties: unknown;
       archived: boolean;
-      importance: number;
-      pinned: boolean;
       created_at: Date;
       updated_at: Date;
       owner_id: string;
@@ -408,7 +402,7 @@ async function main(): Promise<void> {
 
         // Find near-duplicates by token similarity within this group
         const toMerge: typeof group = [];
-        let survivor = group[0]; // oldest/largest importance
+        let survivor = group[0]; // oldest row
         for (let i = 1; i < group.length; i++) {
           if (similarity(group[0].title, group[i].title) >= nearDupThreshold) {
             toMerge.push(group[i]);
