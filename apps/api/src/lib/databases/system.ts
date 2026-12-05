@@ -99,10 +99,12 @@ export const CALENDAR_PROPERTY = {
  * The property ids of `memories`, an account's long-term memory for AI agents
  * (`docs/memories.md`): a memory is a row, its one-sentence fact the title and
  * its detail a text property, so the owner reads, edits and deletes it like
- * any other row.
+ * any other row. The title property uses its own id (not the shared Name
+ * property) so the column and the system-db schema are self-contained.
  */
 export const MEMORY_PROPERTY = {
-  name: NAME_PROPERTY_ID,
+  /** Title stored here; "name" is accepted as a deprecated alias during the rollout window. */
+  title: 'memory_title',
   detail: 'memory_detail',
   kind: 'memory_kind',
   tags: 'memory_tags',
@@ -112,6 +114,11 @@ export const MEMORY_PROPERTY = {
   lastUsed: 'memory_last_used',
   /** Hash of the normalised title: the same fact is stored once. */
   fingerprint: 'memory_fingerprint',
+  /**
+   * Deprecated alias for `title`. Accepted on input, read on output for one release,
+   * then removed. Migrated by `migrate-memories-title.ts`.
+   */
+  titleDeprecated: 'name',
 } as const;
 
 /** What a memory is about; the owner may add kinds of their own. */
@@ -121,12 +128,13 @@ export const MEMORY_KINDS: { id: string; name: string; color: SelectColor }[] = 
   { id: 'episode', name: 'Episode', color: 'orange' },
   { id: 'procedure', name: 'Procedure', color: 'green' },
   { id: 'project', name: 'Project', color: 'yellow' },
+  { id: 'decision', name: 'Decision', color: 'red' },
 ];
 
 function memorySchema(): DatabaseSchema {
   return {
     properties: [
-      { id: MEMORY_PROPERTY.name, name: 'Memory', type: 'text' },
+      { id: MEMORY_PROPERTY.title, name: 'Memory', type: 'text' },
       { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
       {
         id: MEMORY_PROPERTY.kind,
@@ -286,7 +294,7 @@ const SYSTEM_PROPERTIES: Record<SystemDatabaseKey, Record<string, { optionsEdita
     [CALENDAR_PROPERTY.uid]: { optionsEditable: false },
   },
   memories: {
-    [MEMORY_PROPERTY.name]: { optionsEditable: false },
+    [MEMORY_PROPERTY.title]: { optionsEditable: false },
     [MEMORY_PROPERTY.detail]: { optionsEditable: false },
     [MEMORY_PROPERTY.kind]: { optionsEditable: true },
     [MEMORY_PROPERTY.tags]: { optionsEditable: true },

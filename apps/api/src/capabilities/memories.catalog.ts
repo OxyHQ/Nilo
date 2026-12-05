@@ -23,14 +23,27 @@ const memoryFields = {
   title: {
     type: 'string',
     minLength: 1,
-    maxLength: 300,
-    description: 'One atomic fact, a single self-contained sentence.',
+    maxLength: 120,
+    description: 'A short label, at most 15 words. Example: "Prefers Postgres over Mongo".',
   },
-  detail: { type: 'string', maxLength: 8_000, description: 'Optional context for the fact.' },
+  /** @deprecated Use `title` instead. Accepts the same value; `title` wins when both are given. */
+  name: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 255,
+    description: 'Deprecated alias for `title`. A memory must also have a non-empty `detail`.',
+  },
+  detail: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 8_000,
+    description:
+      'The complete fact with the date, the reason, who decided it and its sources. Required for kind project, procedure, episode, and decision. Example: "Decided in Oct 2026 after benchmarking: Postgres handles our JSONB workloads 3x better than Mongo (source: internal perf team)."',
+  },
   kind: {
     type: 'string',
     maxLength: 40,
-    description: 'preference, fact, episode, procedure or project.',
+    description: 'preference, fact, episode, procedure, project, or decision.',
   },
   tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 40 }, maxItems: 12 },
   importance: { type: 'integer', minimum: 1, maximum: 5, description: '1 trivia, 5 essential.' },
@@ -48,7 +61,7 @@ type ToolInput = Omit<
   | 'rollback'
   | 'exposure'
   | 'limitKeys'
->;
+> & { invocation: { method: string; path: string } };
 
 function recallTool(input: ToolInput, resourceTypes: string[]): CatalogTool {
   return {
@@ -81,7 +94,7 @@ function memoryWriteTool(
     idempotency: 'required',
     rollback: options.rollback,
     exposure: ['internal', 'mcp'],
-    // Alia only: a person's memories are hers to read and write, never an agent's.
+    // Alia only: a person's memories are hers to use, never an agent's.
     actors: ['alia'],
     limitKeys: [],
   };
@@ -97,7 +110,7 @@ const memoryOutput = {
 export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
   schemaVersion: '1',
   appId: 'nilo-memories',
-  version: '1.1.0',
+  version: '1.2.0',
   audience: 'oxy-nilo-api',
   internalBaseUrl: 'https://api.nilo.so',
   externalMcp: { resource: 'https://mcp.memory.nilo.so' },
@@ -109,7 +122,7 @@ export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
       {
         name: 'recallMemories',
         description:
-          "Recall the person's long-term memories, most relevant first. Call it before answering anything personal, and with no query to list the most important ones. Words are matched against each memory's title, tags and detail.",
+          "Recall the person's long-term memories, most relevant first. Call it before answering anything personal, and with no query to list the most important ones. Words are matched against each memory's title, tags and detail. Pass `titlesOnly: true` to get a short list with only titles (no detail).",
         inputSchema: {
           type: 'object',
           properties: {
@@ -119,6 +132,10 @@ export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
             minImportance: memoryFields.importance,
             includeArchived: { type: 'boolean' },
             limit: { type: 'integer', minimum: 1, maximum: 50 },
+            titlesOnly: {
+              type: 'boolean',
+              description: 'When true, omit the detail field from each memory for a short listing.',
+            },
           },
           additionalProperties: false,
         },
@@ -137,7 +154,8 @@ export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
       {
         name: 'remember',
         description:
-          'Save one durable fact about the person (a preference, a decision, a project detail). Save atomic facts, not conversation. Saying the same fact again refreshes it instead of duplicating it. Never save secrets or credentials.',
+          'Save one durable fact about the person (a preference, a decision, a project detail). Save atomic facts, not conversations. Saying the same fact again refreshes it instead of duplicating it. Never save secrets or credentials.\n\n' +
+          'title must be a short label (at most 15 words); put the full fact with date, reason, who decided, and sources in detail. Example title: "Prefers Postgres over Mongo". Example detail: "Decided Oct 2026 after benchmarking by the perf team; Postgres handles our JSONB workloads 3x better (source: internal perf report)."',
         inputSchema: {
           type: 'object',
           properties: {
@@ -165,7 +183,8 @@ export const MEMORIES_CAPABILITY_CATALOG: AppCapabilityCatalog = {
     memoryWriteTool(
       {
         name: 'updateMemory',
-        description: 'Correct a memory: change its title, detail, kind, tags, importance or pin.',
+        description:
+          'Correct a memory: change its title, detail, kind, tags, importance or pin. When changing the kind to project, procedure, episode, or decision, the memory must also have a non-empty detail.',
         inputSchema: {
           type: 'object',
           properties: { idempotencyKey, memoryId: identifier, ...memoryFields },
