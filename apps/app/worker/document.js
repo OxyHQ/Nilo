@@ -45,6 +45,10 @@ const JSON_LD = {
 };
 
 export const HOME_HEAD = [
+  // Hide the prerender for JS users before the app mounts; noscript restores it
+  // so crawlers that do not run JavaScript can still read the content.
+  '<style id="seo-prerender-hide">#static-home{display:none!important}</style>',
+  '<noscript><style>#static-home{display:block!important}</style></noscript>',
   meta('name', 'description', DESCRIPTION),
   CANONICAL,
   meta('property', 'og:site_name', 'Nilo'),
