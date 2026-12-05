@@ -185,7 +185,9 @@ afterAll(async () => {
   // Clean up backup table created by previous test runs
   try {
     await db.execute(sql`drop table if exists "memories_backup_20261205"`);
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   await closeDb();
   await closeTestDb();
   if (previousUrl === undefined) delete process.env.DATABASE_URL;
@@ -197,7 +199,9 @@ describe('migrate-memories-title', () => {
   const cleanBackup = async () => {
     try {
       await db.execute(sql`drop table if exists "memories_backup_20261205"`);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   };
   const getMemoriesDbId = async (owner: string): Promise<string | null> => {
     const rows = await db
@@ -789,6 +793,34 @@ describe('migrate-memories-title', () => {
     const result2 = await runScript(['--apply']);
     expect(result2.exitCode, result2.stderr + result2.stdout).toBe(0);
     const snapshotAfterSecond = await snapshotAll(dbIdUser);
-    expect(snapshotsEqual(snapshotBeforeSecond, snapshotAfterSecond)).toBe(true);
+    if (!snapshotsEqual(snapshotBeforeSecond, snapshotAfterSecond)) {
+      const beforeMap = new Map(snapshotBeforeSecond.map((x) => [x.id, x]));
+      for (const aItem of snapshotAfterSecond) {
+        const bItem = beforeMap.get(aItem.id);
+        if (!bItem) throw new Error(`Row ${aItem.id} exists after but not before`);
+        if (bItem.title !== aItem.title)
+          throw new Error(
+            `Row ${aItem.id}: title differs before="${bItem.title.slice(0, 40)}" after="${aItem.title.slice(0, 40)}"`,
+          );
+        if (bItem.archived !== aItem.archived) {
+          throw new Error(
+            `Row ${aItem.id}: archived differs before=${bItem.archived} after=${aItem.archived}`,
+          );
+        }
+        if (bItem.importance !== aItem.importance)
+          throw new Error(`Row ${aItem.id}: importance differs`);
+        if (bItem.pinned !== aItem.pinned) throw new Error(`Row ${aItem.id}: pinned differs`);
+        const beforeStr = JSON.stringify(bItem.properties);
+        const afterStr = JSON.stringify(aItem.properties);
+        if (beforeStr !== afterStr) {
+          throw new Error(
+            `Row ${aItem.id}: properties differ before=${beforeStr.slice(0, 200)} after=${afterStr.slice(0, 200)}`,
+          );
+        }
+      }
+      throw new Error(
+        `Snapshot differs: before=${snapshotBeforeSecond.length} rows, after=${snapshotAfterSecond.length} rows`,
+      );
+    }
   });
 });

@@ -5,24 +5,18 @@
  * and keep everything idempotent.
  *
  * Uses MEMORY_PROPERTY from lib/databases/system.ts so it matches the
- * real memory tool schema. Backup: durable table `memories_backup_20261205`
- * + ephemeral JSONL in /tmp/.
+ * real memory tool schema. Backup: durable table `memories_backup_20261205`.
  *
  * Modes: --dry-run (default), --apply, --restore-from-backup
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import postgres from 'postgres';
 import { MEMORY_PROPERTY } from '../lib/databases/system.js';
 import {
   hasFlag,
   log,
   shortTitle,
-  similarity,
   fingerprintOf,
-  canonicalize,
   propertiesEqual,
-  propertiesFrom,
   extractTitle,
   extractDetail,
   extractKind,
@@ -31,7 +25,6 @@ import {
   extractPinned,
   writeBackupRowsForDb,
   verifyBackupCount,
-  writeBackupJsonl,
   restoreFromBackup,
   parseProps,
 } from './migrate-memories-title-helpers.js';
@@ -40,18 +33,7 @@ import {
 
 const KINDS_REQUIRING_DETAIL = ['project', 'procedure', 'episode', 'decision'];
 const BACKUP_TABLE = 'memories_backup_20261205';
-const JSONL_BACKUP_DIR = '/tmp/memory-migration-backup';
 
-// ── Main ────────────────────────────────────────────────────────────
-
-// ── Backup table: durable, never truncated on re-run ────────────────
-
-/**
- * Create the backup table. On first run, copy all rows. On subsequent
- * runs, INSERT only rows whose id is not already backed up (ON CONFLICT
- * DO NOTHING). This preserves the original pre-migration snapshot
- * forever so --restore-from-backup always works correctly.
- */
 // ── Main ────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -269,8 +251,6 @@ async function main(): Promise<void> {
     let totalRetitled = 0;
     let totalDetailFilled = 0;
     let totalErrors = 0;
-    let totalJsonlCount = 0;
-    let totalJsonlSha256 = '';
 
     for (const dbId of dbIds) {
       const rawRows = await sql<
@@ -309,19 +289,6 @@ async function main(): Promise<void> {
       // Create backup BEFORE any updates
       const backupCount = await writeBackupRowsForDb(sql, rows, dbId);
       await verifyBackupCount(sql, backupCount, dbId);
-
-      // Ephemeral JSONL (may fail, table backup is durable)
-      const jsonlResult = writeBackupJsonl(
-        rows.map((r) => ({
-          ...r,
-          importance: extractImportance(r.properties),
-          pinned: extractPinned(r.properties),
-        })),
-      );
-      if (jsonlResult) {
-        totalJsonlCount += jsonlResult.count;
-        totalJsonlSha256 = jsonlResult.sha256;
-      }
 
       let retitled = 0;
       let detailFilled = 0;
@@ -392,7 +359,11 @@ async function main(): Promise<void> {
 
           // Deep-equal check: only write if target properties actually changed
           const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
-          if (changed && !propertiesEqual(props, propertiesFrom(row.properties))) {
+          const originalProps = JSON.parse(JSON.stringify(row.properties)) as Record<
+            string,
+            unknown
+          >;
+          if (changed && !propertiesEqual(props, originalProps)) {
             const propsStr = JSON.stringify(props);
             await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
           }
@@ -441,14 +412,25 @@ async function main(): Promise<void> {
         const uniqueBlocks = [...new Set(detailBlocks)];
         const mergedDetail = uniqueBlocks.join('\n').slice(0, 8000);
 
-        // Union tags from all members.
-        for (const dup of dups) {
-          const tagsVal = (dup.properties as Record<string, unknown>)[MEMORY_PROPERTY.tags];
-          log(`DBG dup ${dup.id.slice(0,8)} memory_tags=${tagsVal == null ? '<null>' : JSON.stringify(tagsVal).slice(0, 80)}`);
+        // Union tags: survivor's + all dups'
+        const allTags: string[] = [];
+        const seenTags = new Set<string>();
+        for (const r of dups) {
+          const rTags = extractTags(r.properties);
+          for (const t of rTags) {
+            if (!seenTags.has(t)) {
+              seenTags.add(t);
+              allTags.push(t);
+            }
+          }
         }
-        const dupTags = dups.map(extractTags).flat();
-        log(`MERGE tags: survivor=${survivorId.slice(0,8)} dupCount=${dups.length} dupTags=${JSON.stringify(dupTags)} allTags=${JSON.stringify([...new Set(dupTags)])}`);
-        const allTags = [...new Set(dupTags)];
+        const survivorTags = extractTags(mergedProps);
+        for (const t of survivorTags) {
+          if (!seenTags.has(t)) {
+            seenTags.add(t);
+            allTags.push(t);
+          }
+        }
 
         // Importance = max, Pinned = OR across all members.
         let maxImp = extractImportance(mergedProps);
@@ -460,19 +442,12 @@ async function main(): Promise<void> {
         }
 
         // Write merged properties to survivor.
-        try {
-          mergedProps[MEMORY_PROPERTY.detail] = { text: mergedDetail };
-          if (allTags.length > 0) {
-            mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
-          }
-          mergedProps[MEMORY_PROPERTY.importance] = { number: maxImp };
-          mergedProps[MEMORY_PROPERTY.pinned] = { checked: maxPinned };
-        } catch (err) {
-          log(
-            `Error writing merged props for ${survivorId}: ${err instanceof Error ? err.message : String(err)}, mergedProps proto=${Object.getPrototypeOf(mergedProps)?.constructor?.name ?? 'none'}`,
-          );
-          throw err;
+        mergedProps[MEMORY_PROPERTY.detail] = { text: mergedDetail };
+        if (allTags.length > 0) {
+          mergedProps[MEMORY_PROPERTY.tags] = { optionIds: allTags };
         }
+        mergedProps[MEMORY_PROPERTY.importance] = { number: maxImp };
+        mergedProps[MEMORY_PROPERTY.pinned] = { checked: maxPinned };
 
         const mergedStr = JSON.stringify(mergedProps);
         await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
@@ -517,9 +492,7 @@ async function main(): Promise<void> {
     log(`Errors: ${totalErrors}`);
     const backupTotal = await sql<{ count: bigint }[]>`select count(*) from ${sql(BACKUP_TABLE)}`;
     const backupTotalNum = Number(backupTotal[0]?.count ?? 0);
-    log(
-      `Backup: table ${BACKUP_TABLE} (${backupTotalNum} rows) + JSONL (${totalJsonlCount} rows, sha256: ${totalJsonlSha256}, ephemeral)`,
-    );
+    log(`Backup: table ${BACKUP_TABLE} (${backupTotalNum} rows)`);
     log(`\nIdempotent: running again would produce no changes.`);
   } finally {
     await sql.end();

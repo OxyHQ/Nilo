@@ -3,15 +3,12 @@
  * Extracted to keep the main script under ~20KB for T3 Code's PR viewer.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import postgres from 'postgres';
+import type postgres from 'postgres';
 import { MEMORY_PROPERTY } from '../lib/databases/system.js';
 
 // ── Constants ──────────────────────────────────────────────────────────
 
 const BACKUP_TABLE = 'memories_backup_20261205';
-const JSONL_BACKUP_DIR = '/tmp/memory-migration-backup';
 
 // ── CLI helpers ────────────────────────────────────────────────────────
 
@@ -28,6 +25,17 @@ export function hasFlag(name: string): boolean {
  */
 export function parseProps(v: unknown): Record<string, unknown> {
   if (v == null) return {};
+  if (typeof v === 'string') {
+    try {
+      const parsed = JSON.parse(v);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        return parseProps(parsed);
+      }
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
   if (typeof v !== 'object' || Array.isArray(v)) return {};
   const obj = v as Record<string, unknown>;
   const result: Record<string, unknown> = {};
@@ -35,39 +43,12 @@ export function parseProps(v: unknown): Record<string, unknown> {
     if (typeof val === 'string') {
       try {
         const parsed = JSON.parse(val);
-        result[k] =
-          typeof parsed === 'object' && parsed !== null
-            ? parseNested(parsed)
-            : parsed;
+        result[k] = typeof parsed === 'object' && parsed !== null ? parseProps(parsed) : parsed;
       } catch {
         result[k] = val;
       }
     } else if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-      result[k] = parseNested(val);
-    } else {
-      result[k] = val;
-    }
-  }
-  return result;
-}
-
-function parseNested(obj: Record<string, unknown>): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  for (const [k, val] of Object.entries(obj)) {
-    if (typeof val === 'string') {
-      try {
-        const parsed = JSON.parse(val);
-        result[k] =
-          typeof parsed === 'object' && parsed !== null
-            ? parseNested(parsed)
-            : parsed;
-      } catch {
-        result[k] = val;
-      }
-    } else if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-      result[k] = parseNested(val);
-    } else if (Array.isArray(val)) {
-      result[k] = val;
+      result[k] = parseProps(val);
     } else {
       result[k] = val;
     }
@@ -144,13 +125,7 @@ export function extractTags(properties: Record<string, unknown>): string[] {
   const raw = properties[MEMORY_PROPERTY.tags] as { optionIds?: unknown } | undefined | null;
   const val = raw && typeof raw === 'object' ? (raw as { optionIds?: unknown }) : undefined;
   const isArr = Array.isArray(val?.optionIds);
-  const result = isArr
-    ? (val.optionIds as string[]).filter((t): t is string => typeof t === 'string')
-    : [];
-  if (typeof raw !== 'undefined' && raw !== null) {
-    log(`extractTags: raw=${JSON.stringify(raw).slice(0, 100)} isArr=${isArr} result=${JSON.stringify(result)}`);
-  }
-  return result;
+  return isArr ? (val.optionIds as string[]).filter((t): t is string => typeof t === 'string') : [];
 }
 
 export function extractImportance(properties: Record<string, unknown>): number {
@@ -179,20 +154,6 @@ export function canonicalize(obj: unknown): unknown {
 
 export function propertiesEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
-}
-
-export function propertiesFrom(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object') {
-    return { ...(raw as Record<string, unknown>) };
-  }
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-  return {};
 }
 
 // ── Backup table: durable, never truncated on re-run ───────────────────
@@ -229,16 +190,6 @@ export async function writeBackupRowsForDb(
   const existingCount = Number(existing[0].count);
 
   if (existingCount > 0) {
-    const currentIds = new Set(rows.map((r) => r.id));
-    const backedUpIds = (
-      await sql<{ id: string }[]>`
-      select id from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`
-    ).map((r) => r.id);
-    const missing = backedUpIds.filter((id) => !currentIds.has(id));
-    if (missing.length > 0) {
-      // Some backed-up rows no longer exist — likely merged and archived
-    }
-    log(`Backup already exists for ${dbId}: ${existingCount} rows preserved`);
     return existingCount;
   }
 
@@ -255,7 +206,6 @@ export async function writeBackupRowsForDb(
       on conflict (id) do nothing
     `;
   }
-  log(`Backup table created for ${dbId}: ${rows.length} rows in ${BACKUP_TABLE}`);
   return rows.length;
 }
 
@@ -271,54 +221,7 @@ export async function verifyBackupCount(
     log(`FATAL: backup count ${actual} !== source count ${expected} — aborting`);
     process.exit(3);
   }
-  log(`Backup verified: ${actual} rows == ${expected} source rows`);
   return actual;
-}
-
-/**
- * Ephemeral JSONL extra (lost when ECS task ends).
- * WRAPPED in try/catch so JSONL failure NEVER aborts the migration.
- */
-export function writeBackupJsonl(
-  rows: {
-    id: string;
-    workspaceId: string;
-    ownerId: string;
-    databaseId: string;
-    title: string;
-    properties: Record<string, unknown>;
-    archived: boolean;
-    importance: number;
-    pinned: boolean;
-  }[],
-): { sha256: string; count: number } | undefined {
-  try {
-    mkdirSync(JSONL_BACKUP_DIR, { recursive: true });
-    const file = join(JSONL_BACKUP_DIR, `migration-${rows[0]?.databaseId ?? 'all'}.jsonl`);
-    const lines = rows.map((r) =>
-      JSON.stringify({
-        id: r.id,
-        workspaceId: r.workspaceId,
-        ownerId: r.ownerId,
-        databaseId: r.databaseId,
-        title: r.title,
-        properties: r.properties,
-        archived: r.archived,
-        importance: r.importance,
-        pinned: r.pinned,
-      }),
-    );
-    const buf = `${lines.join('\n')}\n`;
-    writeFileSync(file, buf);
-    const sha256 = createHash('sha256').update(buf).digest('hex');
-    log(`JSONL extra (ephemeral): ${rows.length} rows → ${file} (sha256: ${sha256})`);
-    return { sha256, count: rows.length };
-  } catch (err) {
-    log(
-      `JSONL backup skipped (${err instanceof Error ? err.message : String(err)}, table backup is durable)`,
-    );
-    return undefined;
-  }
 }
 
 export async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<number> {
@@ -336,6 +239,5 @@ export async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promis
       where id = ${row.id} and database_id = ${dbId}`;
     restored++;
   }
-  log(`Restore: ${restored} rows restored from ${BACKUP_TABLE}`);
   return restored;
 }
