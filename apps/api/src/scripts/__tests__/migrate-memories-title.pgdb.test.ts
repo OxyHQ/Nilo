@@ -366,7 +366,9 @@ describe('migrate-memories-title', () => {
     // Clear any stale backup from prior runs (e.g. leftover CI tables)
     try {
       await db.execute(sql`drop table if exists "memories_backup_20261205"`);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
     const afterBackupExists = await hasBackupTable();
     expect(afterBackupExists).toBe(false);
 
@@ -480,26 +482,45 @@ describe('migrate-memories-title', () => {
     if (!snapshotsEqual(snapshotBefore, snapshotAfter)) {
       // Debug: dump all rows in the user's database
       const allRows = await db
-        .select({ id: pages.id, title: pages.title, archived: pages.archived, properties: pages.properties })
+        .select({
+          id: pages.id,
+          title: pages.title,
+          archived: pages.archived,
+          properties: pages.properties,
+        })
         .from(pages)
         .where(eq(pages.databaseId, dbIdUser));
-      console.log('DEBUG: all pages rows in user db after second apply:');
       for (const r of allRows) {
-        console.log(`  ${r.id.slice(0, 16)}: archived=${r.archived}, title="${(r.properties as any)?.memory_title?.text || r.properties?.name?.text || r.title}"`);
+        const propsTyped = r.properties as Record<string, unknown> | null | undefined;
+        const mt = propsTyped?.memory_title as { text?: string } | undefined;
+        const name = propsTyped?.name as { text?: string } | undefined;
+        const titleText = mt?.text || name?.text || r.title;
+        console.log(`  ${r.id.slice(0, 16)}: archived=${r.archived}, title="${titleText}"`);
       }
       const beforeMap = new Map(snapshotBefore.map((x) => [x.id, x]));
       for (const aItem of snapshotAfter) {
         const bItem = beforeMap.get(aItem.id);
         if (!bItem) throw new Error(`Row ${aItem.id} exists after but not before`);
-        if (bItem.title !== aItem.title) throw new Error(`Row ${aItem.id}: title differs before="${bItem.title.slice(0, 40)}" after="${aItem.title.slice(0, 40)}"`);
+        if (bItem.title !== aItem.title)
+          throw new Error(
+            `Row ${aItem.id}: title differs before="${bItem.title.slice(0, 40)}" after="${aItem.title.slice(0, 40)}"`,
+          );
         if (bItem.archived !== aItem.archived) {
-          throw new Error(`Row ${aItem.id}: archived differs before=${bItem.archived} after=${aItem.archived}`);
+          throw new Error(
+            `Row ${aItem.id}: archived differs before=${bItem.archived} after=${aItem.archived}`,
+          );
         }
-        if (bItem.importance !== aItem.importance) throw new Error(`Row ${aItem.id}: importance differs`);
+        if (bItem.importance !== aItem.importance)
+          throw new Error(`Row ${aItem.id}: importance differs`);
         if (bItem.pinned !== aItem.pinned) throw new Error(`Row ${aItem.id}: pinned differs`);
-        if (JSON.stringify(bItem.properties) !== JSON.stringify(aItem.properties)) throw new Error(`Row ${aItem.id}: properties differ before=${JSON.stringify(bItem.properties).slice(0, 100)} after=${JSON.stringify(aItem.properties).slice(0, 100)}`);
+        if (JSON.stringify(bItem.properties) !== JSON.stringify(aItem.properties))
+          throw new Error(
+            `Row ${aItem.id}: properties differ before=${JSON.stringify(bItem.properties).slice(0, 100)} after=${JSON.stringify(aItem.properties).slice(0, 100)}`,
+          );
       }
-      throw new Error(`Snapshot differs: before=${snapshotBefore.length} rows, after=${snapshotAfter.length} rows`);
+      throw new Error(
+        `Snapshot differs: before=${snapshotBefore.length} rows, after=${snapshotAfter.length} rows`,
+      );
     }
     expect(snapshotsEqual(snapshotBefore, snapshotAfter)).toBe(true);
   });

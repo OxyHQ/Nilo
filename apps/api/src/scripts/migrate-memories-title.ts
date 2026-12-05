@@ -57,11 +57,6 @@ const JSONL_BACKUP_DIR = '/tmp/memory-migration-backup';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-function argument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index === -1 ? undefined : process.argv[index + 1];
-}
-
 function hasFlag(name: string): boolean {
   return process.argv.includes(name);
 }
@@ -111,6 +106,48 @@ function similarity(a: string, b: string): number {
 }
 
 // ── Property extraction (mirrors lib/memories.ts toMemory) ──────────
+
+/**
+ * Deterministic stable-sort object for deep comparison.
+ * Ensures `JSON.stringify(a) === JSON.stringify(b)` iff both are structurally equal,
+ * regardless of key ordering in the original objects.
+ */
+function canonicalize(obj: unknown): unknown {
+  if (Array.isArray(obj)) return obj.map(canonicalize);
+  if (obj && typeof obj === 'object' && obj !== null) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(obj).sort()) {
+      sorted[key] = canonicalize((obj as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return obj;
+}
+
+/**
+ * Stable deep-equal via canonicalized JSON serialization.
+ * Two objects with the same values but different key order are considered equal.
+ */
+function propertiesEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
+}
+
+/**
+ * Deep-copy a properties value from a raw db row (which may be JSON string or object).
+ */
+function propertiesFrom(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object') {
+    return { ...(raw as Record<string, unknown>) };
+  }
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
 
 function extractTitle(properties: Record<string, unknown>): string {
   const val = properties[MEMORY_PROPERTY.title] as { text?: unknown } | undefined;
@@ -432,7 +469,8 @@ async function main(): Promise<void> {
         const stats = perAccount.get(row.ownerId) ?? { total: 0, longTitles: 0, emptyDetail: 0 };
         stats.total++;
 
-        const hasOldKey = props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
+        const hasOldKey =
+          props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
         if (hasOldKey) nameMigrated++;
 
         if (rawTitle.length > 120) {
@@ -588,7 +626,7 @@ async function main(): Promise<void> {
         fingerprintMap.get(fp)?.push(row);
       }
 
-      // Apply per-row changes
+      // Apply per-row changes (idempotent: only write if target ≠ current)
       for (const row of rows) {
         try {
           const props = row.properties ?? {};
@@ -596,7 +634,8 @@ async function main(): Promise<void> {
           let rawDetail = extractDetail(props);
           const kind = extractKind(props);
           const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
-          const oldKey = props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
+          const oldKey =
+            props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
 
           let changed = false;
 
@@ -639,9 +678,9 @@ async function main(): Promise<void> {
             props[MEMORY_PROPERTY.detail] = { text: rawDetail };
           }
 
-          // Write the row
-          if (changed) {
-            const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
+          // Deep-equal check: only write if target properties actually changed
+          const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
+          if (changed && !propertiesEqual(props, propertiesFrom(row.properties))) {
             const propsStr = JSON.stringify(props);
             await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
           }
@@ -654,17 +693,20 @@ async function main(): Promise<void> {
       }
 
       // Merge duplicates within this database
+      // Skip archived rows — they are already merged-away (no-op to re-archive)
       let archivedCount = 0;
       for (const [, group] of fingerprintMap) {
         if (group.length < 2) continue;
 
+        // Separate live and archived; dedup only among live rows
+        const live = group.filter((r) => !r.archived);
         const toArchive: typeof group = [];
-        const survivorId = group[0].id;
-        for (let i = 1; i < group.length; i++) {
+        const survivorId = live[0]?.id ?? group[0].id;
+        for (let i = 1; i < live.length; i++) {
           if (
-            similarity(extractTitle(group[0].properties), extractTitle(group[i].properties)) >= 0.85
+            similarity(extractTitle(live[0].properties), extractTitle(live[i].properties)) >= 0.85
           ) {
-            toArchive.push(group[i]);
+            toArchive.push(live[i]);
           }
         }
 
