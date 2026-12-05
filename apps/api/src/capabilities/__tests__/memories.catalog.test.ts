@@ -47,8 +47,8 @@ describe('Memories capability catalog', () => {
     expect(tools.filter((tool) => pages.has(tool.name))).toEqual([]);
   });
 
-  it('has version 1.2.0 for the title-migration changes', () => {
-    expect(MEMORIES_CAPABILITY_CATALOG.version).toBe('1.2.0');
+  it('has version 1.2.1 (catalog fix for schema looseness)', () => {
+    expect(MEMORIES_CAPABILITY_CATALOG.version).toBe('1.2.1');
   });
 
   it('has title at maxLength 300 in catalog (server-side cap at 120 enforces exact message)', () => {
