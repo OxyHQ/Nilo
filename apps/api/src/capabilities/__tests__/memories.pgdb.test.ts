@@ -344,18 +344,22 @@ describe('memory tools', () => {
       detail: 'This is the detail.',
       kind: 'fact',
     });
-    const full = (await recall(USER, { query: 'titlesOnly', limit: 50 })) as unknown as {
-      title: string;
-      detail: string;
-    }[];
+
+    // Default (no titlesOnly): detail is returned
+    const { memories: full } = (await executeMemoryTool(
+      'recallMemories',
+      { query: 'titlesOnly' },
+      USER,
+    )) as { memories: { title: string; detail: string }[] };
+    expect(full[0].title).toBe('titlesOnly test');
     expect(full[0].detail).toBe('This is the detail.');
 
-    const { memories } = (await executeMemoryTool(
+    // With titlesOnly: detail is omitted
+    const { memories: short } = (await executeMemoryTool(
       'recallMemories',
       { query: 'titlesOnly', titlesOnly: true },
       USER,
-    )) as { memories: unknown[] };
-    const short = memories as { title: string; detail?: string }[];
+    )) as { memories: { title: string; detail?: string }[] };
     expect(short[0].title).toBe('titlesOnly test');
     expect(short[0].detail).toBeUndefined();
   });
