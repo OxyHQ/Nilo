@@ -372,4 +372,35 @@ describe('memory tools', () => {
     });
     expect(memory.kind).toBe('Decision');
   });
+
+  // ── Catalog schema looseness → server-side enforcement ──
+
+  it('rejects a 121-char title via remember with the exact server-side message', async () => {
+    const longTitle = 'a'.repeat(170);
+    await expect(save(USER, { title: longTitle, detail: 'some detail' })).rejects.toMatchObject({
+      message: 'title max 120 chars: put the full fact, dates, reasons and sources in detail',
+    });
+  });
+
+  it('rejects a 121-char title via updateMemory with the exact server-side message', async () => {
+    const { memory: m } = await save(USER, { title: 'Short title', detail: 'detail' });
+    const longTitle = 'a'.repeat(170);
+    await expect(
+      executeMemoryTool(
+        'updateMemory',
+        { idempotencyKey: key(), memoryId: m.id, title: longTitle },
+        USER,
+      ),
+    ).rejects.toMatchObject({
+      message: 'title max 120 chars: put the full fact, dates, reasons and sources in detail',
+    });
+  });
+
+  it('rejects a 121-char title passed via the deprecated `name` alias with the exact message', async () => {
+    await expect(
+      save(USER, { name: 'a'.repeat(170), detail: 'some detail' }),
+    ).rejects.toMatchObject({
+      message: 'title max 120 chars: put the full fact, dates, reasons and sources in detail',
+    });
+  });
 });

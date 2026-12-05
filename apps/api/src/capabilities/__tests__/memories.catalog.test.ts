@@ -51,12 +51,13 @@ describe('Memories capability catalog', () => {
     expect(MEMORIES_CAPABILITY_CATALOG.version).toBe('1.2.0');
   });
 
-  it('has title at maxLength 120, name as deprecated alias, detail as required for some kinds', () => {
+  it('has title at maxLength 300 in catalog (server-side cap at 120 enforces exact message)', () => {
     const remember = MEMORIES_CAPABILITY_CATALOG.tools.find((t) => t.name === 'remember')!;
-    // Cast through unknown to avoid TS intersection errors with Record<string, unknown>
     const inputSchema = remember.inputSchema as unknown as Record<string, unknown>;
     const props = (inputSchema.properties ?? {}) as Record<string, unknown>;
-    expect((props.title as { maxLength: number }).maxLength).toBe(120);
+    // Catalog schema is loose (300): the server enforces the 120 cap with the exact error message.
+    // This lets the MCP client send up to 300 chars; the server rejects at 120 with the required text.
+    expect((props.title as { maxLength: number }).maxLength).toBe(300);
     expect(props.name).toBeDefined();
     expect((props.name as { description: string }).description).toContain('Deprecated');
     expect((props.detail as { description: string }).description).toContain(
