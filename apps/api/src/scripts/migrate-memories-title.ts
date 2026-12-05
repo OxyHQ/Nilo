@@ -62,6 +62,10 @@ function argument(name: string): string | undefined {
   return index === -1 ? undefined : process.argv[index + 1];
 }
 
+function hasFlag(name: string): boolean {
+  return process.argv.includes(name);
+}
+
 function log(msg: string, data?: unknown): void {
   const line = typeof data !== 'undefined' ? `${msg} | ${JSON.stringify(data)}` : msg;
   process.stdout.write(`${line}\n`);
@@ -273,7 +277,7 @@ function writeBackupJsonl(
         pinned: r.pinned,
       }),
     );
-    const buf = lines.join('\n') + '\n';
+    const buf = `${lines.join('\n')}\n`;
     writeFileSync(file, buf);
     const sha256 = createHash('sha256').update(buf).digest('hex');
     log(`JSONL extra (ephemeral): ${rows.length} rows → ${file} (sha256: ${sha256})`);
@@ -293,7 +297,7 @@ async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<numbe
     select id, properties, archived, title from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
   let restored = 0;
   for (const row of backup) {
-    const props = row.properties as Record<string, unknown>;
+    const props = (row.properties ?? {}) as Record<string, unknown>;
     await sql`
       update pages set
         properties = ${JSON.stringify(props)}::jsonb,
@@ -315,9 +319,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const mode = argument('--apply')
+  const mode = hasFlag('--apply')
     ? 'apply'
-    : argument('--restore-from-backup')
+    : hasFlag('--restore-from-backup')
       ? 'restore'
       : 'dry-run';
   log(`Mode: ${mode}`);
@@ -412,11 +416,11 @@ async function main(): Promise<void> {
         const title = extractTitle(row.properties);
         const fp = fingerprintOf(title);
         if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
-        fingerprintMap.get(fp)!.push(row.id);
+        fingerprintMap.get(fp)?.push(row.id);
       }
 
       for (const row of rows) {
-        const props = row.properties;
+        const props = row.properties ?? {};
         const rawTitle = extractTitle(props);
         const rawDetail = extractDetail(props);
         const kind = extractKind(props);
@@ -425,18 +429,19 @@ async function main(): Promise<void> {
         if (!perAccount.has(row.ownerId)) {
           perAccount.set(row.ownerId, { total: 0, longTitles: 0, emptyDetail: 0 });
         }
-        perAccount.get(row.ownerId)!.total++;
+        const stats = perAccount.get(row.ownerId) ?? { total: 0, longTitles: 0, emptyDetail: 0 };
+        stats.total++;
 
-        const hasOldKey = MEMORY_PROPERTY.titleDeprecated in props;
+        const hasOldKey = props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
         if (hasOldKey) nameMigrated++;
 
         if (rawTitle.length > 120) {
           longTitles++;
-          perAccount.get(row.ownerId)!.longTitles++;
+          stats.longTitles++;
         }
         if (!rawDetail && (rawTitle.length > 120 || needsK)) {
           emptyDetail++;
-          perAccount.get(row.ownerId)!.emptyDetail++;
+          stats.emptyDetail++;
         }
         if (needsK && !rawDetail) needsDetail++;
 
@@ -472,7 +477,7 @@ async function main(): Promise<void> {
       }
 
       // Count duplicates per database
-      for (const [fp, ids] of fingerprintMap) {
+      for (const [, ids] of fingerprintMap) {
         if (ids.length < 2) continue;
         duplicateGroups++;
         mergedAway += ids.length - 1;
@@ -580,18 +585,18 @@ async function main(): Promise<void> {
         const title = extractTitle(row.properties);
         const fp = fingerprintOf(title);
         if (!fingerprintMap.has(fp)) fingerprintMap.set(fp, []);
-        fingerprintMap.get(fp)!.push(row);
+        fingerprintMap.get(fp)?.push(row);
       }
 
       // Apply per-row changes
       for (const row of rows) {
         try {
-          const props = row.properties;
+          const props = row.properties ?? {};
           const rawTitle = extractTitle(props);
           let rawDetail = extractDetail(props);
           const kind = extractKind(props);
           const needsK = KINDS_REQUIRING_DETAIL.includes(kind);
-          const oldKey = MEMORY_PROPERTY.titleDeprecated in props;
+          const oldKey = props && typeof props === 'object' && MEMORY_PROPERTY.titleDeprecated in props;
 
           let changed = false;
 
@@ -650,7 +655,7 @@ async function main(): Promise<void> {
 
       // Merge duplicates within this database
       let archivedCount = 0;
-      for (const [fp, group] of fingerprintMap) {
+      for (const [, group] of fingerprintMap) {
         if (group.length < 2) continue;
 
         const toArchive: typeof group = [];
