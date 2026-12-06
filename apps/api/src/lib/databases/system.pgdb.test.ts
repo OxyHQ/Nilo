@@ -3,15 +3,19 @@
  *
  * Runs only under `test:pgdb` (real Postgres). The unit tests are in
  * system.test.ts.
+ *
+ * Each test uses its own workspace because the
+ * `databases_workspace_system_key` unique constraint permits only one
+ * `memories` database per workspace.
  */
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { databaseViews } from '../../db/schema/databases.js';
 import { databases } from '../../db/schema/databases.js';
 import {
-  seedWorkspace,
   getTestDb,
   closeTestDb,
+  seedWorkspace,
   type TestDatabase,
 } from '../../db/__tests__/testDatabase.js';
 import { findDatabaseById } from '../../repositories/databases.js';
@@ -19,12 +23,9 @@ import { ensureMemoryDatabase, MEMORY_PROPERTY } from './system.js';
 
 describe('reconcileMemoryTitle on existing memories database', () => {
   let db: TestDatabase;
-  let workspaceId: string;
-  let memoriesId: string;
 
   beforeAll(async () => {
     db = await getTestDb();
-    workspaceId = await seedWorkspace(db, 'reconcile-memories');
   });
 
   afterAll(async () => {
@@ -32,13 +33,13 @@ describe('reconcileMemoryTitle on existing memories database', () => {
   });
 
   it('renames "Memory" → "Title", keeps id/type/config, leaves other props intact', async () => {
-    // Create a memories database with the old 'Memory' name.
+    const workspaceId = await seedWorkspace(db, 'reconcile-a');
     const [mem] = await db
       .insert(databases)
       .values({
         workspaceId,
         name: 'Memories (legacy)',
-        ownerId: 'u-reconcile-a',
+        ownerId: `owner-${workspaceId}-a`,
         systemKey: 'memories',
         propertiesSchema: {
           properties: [
@@ -56,14 +57,14 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         },
       })
       .returning({ id: databases.id });
-    memoriesId = mem.id;
+    const memoriesId = mem.id;
 
     const before = await findDatabaseById(db, memoriesId);
     expect(
       before?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.title)?.name,
     ).toBe('Memory');
 
-    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-a' });
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-a` });
 
     const after = await findDatabaseById(db, memoriesId);
     const titleProp = after?.propertiesSchema.properties.find(
@@ -82,12 +83,13 @@ describe('reconcileMemoryTitle on existing memories database', () => {
   });
 
   it('leaves a custom name untouched', async () => {
+    const workspaceId = await seedWorkspace(db, 'reconcile-b');
     const [mem] = await db
       .insert(databases)
       .values({
         workspaceId,
         name: 'Custom',
-        ownerId: 'u-reconcile-b',
+        ownerId: `owner-${workspaceId}-b`,
         systemKey: 'memories',
         propertiesSchema: {
           properties: [
@@ -97,9 +99,9 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         },
       })
       .returning({ id: databases.id });
-    memoriesId = mem.id;
+    const memoriesId = mem.id;
 
-    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-b' });
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-b` });
 
     const after = await findDatabaseById(db, memoriesId);
     const titleProp = after?.propertiesSchema.properties.find(
@@ -110,12 +112,13 @@ describe('reconcileMemoryTitle on existing memories database', () => {
   });
 
   it('is a no-op when already "Title"', async () => {
+    const workspaceId = await seedWorkspace(db, 'reconcile-c');
     const [mem] = await db
       .insert(databases)
       .values({
         workspaceId,
         name: 'Already Title',
-        ownerId: 'u-reconcile-c',
+        ownerId: `owner-${workspaceId}-c`,
         systemKey: 'memories',
         propertiesSchema: {
           properties: [
@@ -125,7 +128,7 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         },
       })
       .returning({ id: databases.id });
-    memoriesId = mem.id;
+    const memoriesId = mem.id;
 
     // Check the database's updatedAt before and after ensure.
     const beforeUpdateAt = (
@@ -136,7 +139,7 @@ describe('reconcileMemoryTitle on existing memories database', () => {
     )[0]?.updatedAt;
     // Sleep a tick to ensure any write would change updatedAt.
     await new Promise((r) => setTimeout(r, 10));
-    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-c' });
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-c` });
     const afterUpdateAt = (
       await db
         .select({ updatedAt: databases.updatedAt })
@@ -148,23 +151,24 @@ describe('reconcileMemoryTitle on existing memories database', () => {
   });
 
   it('does not throw when memory_title property is absent', async () => {
+    const workspaceId = await seedWorkspace(db, 'reconcile-d');
     const [mem] = await db
       .insert(databases)
       .values({
         workspaceId,
         name: 'No title prop',
-        ownerId: 'u-reconcile-d',
+        ownerId: `owner-${workspaceId}-d`,
         systemKey: 'memories',
         propertiesSchema: {
           properties: [{ id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' }],
         },
       })
       .returning({ id: databases.id });
-    memoriesId = mem.id;
+    const memoriesId = mem.id;
 
     // Should not throw.
     await expect(
-      ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-d' }),
+      ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-d` }),
     ).resolves.toBeDefined();
     // Properties unchanged.
     const after = await findDatabaseById(db, memoriesId);
@@ -175,12 +179,13 @@ describe('reconcileMemoryTitle on existing memories database', () => {
   });
 
   it('second call is a no-op after rename', async () => {
+    const workspaceId = await seedWorkspace(db, 'reconcile-e');
     const [mem] = await db
       .insert(databases)
       .values({
         workspaceId,
         name: 'Twice',
-        ownerId: 'u-reconcile-e',
+        ownerId: `owner-${workspaceId}-e`,
         systemKey: 'memories',
         propertiesSchema: {
           properties: [
@@ -190,9 +195,9 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         },
       })
       .returning({ id: databases.id });
-    memoriesId = mem.id;
+    const memoriesId = mem.id;
 
-    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-e' });
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
     const beforeUpdateAt = (
       await db
         .select({ updatedAt: databases.updatedAt })
@@ -200,7 +205,7 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         .where(eq(databases.id, memoriesId))
     )[0]?.updatedAt;
     await new Promise((r) => setTimeout(r, 10));
-    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-reconcile-e' });
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
     const afterUpdateAt = (
       await db
         .select({ updatedAt: databases.updatedAt })
@@ -232,7 +237,10 @@ describe('default Memories view hiddenProperties', () => {
   it('hides only Fingerprint, not Detail', async () => {
     // Call ensureMemoryDatabase on a fresh workspace — it creates the
     // database and its default view via addMemoriesView (system.ts:587).
-    const dbRecord = await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-view-test' });
+    const dbRecord = await ensureMemoryDatabase(db, {
+      id: workspaceId,
+      ownerId: `owner-${workspaceId}`,
+    });
     memoriesId = dbRecord.id;
 
     // Load views from the database_views table.
