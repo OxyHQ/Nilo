@@ -544,6 +544,8 @@ describe('the automation executor', () => {
   });
 
   it('retries a webhook whose receiver is down, but not one that refuses it', async () => {
+    // Clean up stale retries from other pgdb tests (shared database).
+    await db.delete(automationWebhookRetries);
     const { databaseId } = await seedDatabase();
     currentDb = databaseId;
     try {
