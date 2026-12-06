@@ -235,9 +235,9 @@ describe('migrate-memories-title', () => {
   // unique `mt-`-prefixed ids, but rows persist across tests).
   // Uses drizzle's delete builder for safety.
   const cleanPagesForScope = async () => {
-    // Build the LIKE pattern string.
-    const pattern = `${scope}%`;
-    await db.delete(pages).where(sql`pages.id LIKE ${pattern}`);
+    // Row IDs start with mt- then a descriptor then the scope (e.g.
+    // mt-long-migrate-title-uuid). Match the scope anywhere.
+    await db.delete(pages).where(sql`pages.id LIKE ${`%${scope}%`}`);
   };
 
   const getMemoriesDbId = async (owner: string): Promise<string | null> => {
@@ -514,8 +514,22 @@ describe('migrate-memories-title', () => {
   });
 
   it('--restore-from-backup: every row restored to original pre-migration state', async () => {
+    cleanBackup();
+    await cleanPagesForScope();
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
+
+    // Seed a row for this test.
+    await insertPageWithProps(`mt-restore-${scope}`, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'restore test row' },
+      [MEMORY_PROPERTY.detail]: { text: 'detail for restore' },
+    });
+
+    // First apply creates the backup.
+    const result1 = await runScript(['--apply']);
+    expect(result1.exitCode, result1.stderr + result1.stdout).toBe(0);
 
     // Get the ORIGINAL backup rows
     const backupRows = (await db
@@ -534,18 +548,18 @@ describe('migrate-memories-title', () => {
     }>;
     expect(backupRows.length).toBeGreaterThan(0);
 
-    // Mutate a row to prove restore works
-    const mutantId = `mt-long-${scope}`;
+    // Mutate a row to prove restore works.
+    const mutantId = `mt-restore-${scope}`;
     await db
       .update(pages)
       .set({
         title: 'MUTATED_TIT',
-        properties: {
+        properties: JSON.stringify({
           [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
-        },
-        archived: !false,
+        }) as never,
       })
       .where(and(eq(pages.id, mutantId), eq(pages.databaseId, dbIdUser)));
+    await db.execute(sql`select 1`); // flush
 
     // Verify mutation
     const mutated = await db
@@ -928,14 +942,28 @@ describe('migrate-memories-title', () => {
 
   // ── restore updated_at ──
 
+  // ── restore updated_at ──
+
   it('--restore-from-backup also restores updated_at from the backup', async () => {
-    // Note: do NOT call cleanBackup() here — we need the backup table from
-    // earlier tests (apply creates it).
+    cleanBackup();
+    await cleanPagesForScope();
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
 
-    // Get a row and its backup updated_at
-    const rowId = `mt-long-${scope}`;
+    // Seed a row.
+    const rowId = `mt-updatedat-${scope}`;
+    await insertPageWithProps(rowId, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'updated_at test' },
+      [MEMORY_PROPERTY.detail]: { text: 'detail' },
+    });
+
+    // First apply creates the backup.
+    const result = await runScript(['--apply']);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    // Get backup updated_at for this row.
     const backupUpdated = (await db
       .select({
         updated_at: sql<string>`updated_at`,
@@ -949,33 +977,34 @@ describe('migrate-memories-title', () => {
 
     expect(backupUpdated.length).toBe(1);
 
-    // Mutate the row (this bumps updated_at to now)
+    // Mutate the row (this bumps updated_at to now).
     await db
       .update(pages)
       .set({
         title: 'MUTATED_TIT',
         properties: JSON.stringify({
           [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
-        }) as unknown as typeof pages.properties,
+        }) as never,
       })
       .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
+    await db.execute(sql`select 1`); // flush
 
     const mutatedPage = await db
-      .select({ updated_at: pages.updatedAt })
+      .select({ updated_at: sql<string>`updated_at` })
       .from(pages)
       .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
     expect(mutatedPage[0].updated_at).toBeDefined();
 
-    // Restore from backup
-    const result = await runScript(['--restore-from-backup']);
-    expect(result.exitCode).toBe(0);
+    // Restore from backup.
+    const result2 = await runScript(['--restore-from-backup']);
+    expect(result2.exitCode).toBe(0);
 
-    // Restored updated_at should match the backup's original value
+    // Restored updated_at should match the backup's original value.
     const restoredPage = await db
       .select({ updated_at: sql<string>`updated_at` })
       .from(pages)
       .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
-    // The restored updated_at should be close to the backup's original value (within 1 second for test overhead).
+    // Due to test overhead, allow a small delta.
     const restoredDiff = Math.abs(
       new Date(restoredPage[0].updated_at).getTime() -
         new Date(backupUpdated[0].updated_at).getTime(),

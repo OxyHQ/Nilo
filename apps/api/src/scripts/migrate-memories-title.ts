@@ -6,7 +6,7 @@
  *
  * Uses MEMORY_PROPERTY from lib/databases/system.ts so it matches the
  * real memory tool schema. Backup: durable table `memories_backup_20261205`
- * storing raw verbatim properties.
+ * created server-side via INSERT ... SELECT (no JS round trip).
  *
  * Modes: --dry-run (default), --apply, --restore-from-backup
  */
@@ -25,10 +25,9 @@ import {
   extractImportance,
   extractPinned,
   writeBackupRowsForDb,
-  verifyBackupCount,
+  verifyBackupIntegrity,
   restoreFromBackup,
   parseProps,
-  type RawBackupRow,
 } from './migrate-memories-title-helpers.js';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -125,8 +124,6 @@ async function main(): Promise<void> {
         ownerId: r.owner_id,
         databaseId: r.database_id,
         title: r.title,
-        // Raw backup row: verbatim text from the DB.
-        rawProperties: r.properties as string,
         // Parsed props for analysis (deep-copied by parseProps).
         properties: parseProps(r.properties),
         archived: r.archived,
@@ -283,8 +280,6 @@ async function main(): Promise<void> {
           ownerId: r.owner_id,
           databaseId: r.database_id,
           title: r.title,
-          // Raw backup row: verbatim text from the DB.
-          rawProperties: r.properties as string,
           properties: parsed,
           archived: r.archived,
           createdAt: r.created_at,
@@ -294,29 +289,11 @@ async function main(): Promise<void> {
 
       if (rows.length === 0) continue;
 
-      const sourceIds = rows.map((r) => r.id);
+      // Create backup BEFORE any updates (server-side INSERT ... SELECT).
+      await writeBackupRowsForDb(sql, dbId);
 
-      // Create backup BEFORE any updates.
-      // BUG-1 fix: backup stores RAW verbatim properties (not parseProps output).
-      // BUG-2 fix: always INSERT all rows with ON CONFLICT DO NOTHING (never skip).
-      const backupRows = rows.map(
-        (r) =>
-          ({
-            id: r.id,
-            workspaceId: r.workspaceId,
-            ownerId: r.ownerId,
-            databaseId: r.databaseId,
-            title: r.title,
-            propertiesText: r.rawProperties,
-            archived: r.archived,
-            createdAt: r.createdAt,
-            updatedAt: r.updatedAt,
-          }) as RawBackupRow,
-      );
-      await writeBackupRowsForDb(sql, backupRows, dbId);
-
-      // Verify EVERY source row exists in the backup before proceeding.
-      await verifyBackupCount(sql, sourceIds, dbId);
+      // Verify every live source row is present in the backup before proceeding.
+      await verifyBackupIntegrity(sql, dbId, rows.length);
 
       let retitled = 0;
       let detailFilled = 0;
@@ -381,6 +358,7 @@ async function main(): Promise<void> {
           }
 
           // Cap detail at 8000 chars (applied to the active row).
+          // Archived rows keep their own detail intact, so no data loss.
           if (rawDetail.length > 8000) {
             rawDetail = rawDetail.slice(0, 8000);
             props[MEMORY_PROPERTY.detail] = { text: rawDetail };
@@ -389,8 +367,8 @@ async function main(): Promise<void> {
           // Deep-equal check: only write if target properties actually changed.
           const short = rawTitle.length > 120 ? shortTitle(rawTitle) : rawTitle;
           if (changed && !propertiesEqual(props, row.properties)) {
-            const propsStr = JSON.stringify(props);
-            await sql`update pages set properties = ${propsStr}::jsonb, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
+            // Use sql.json() to ensure proper jsonb encoding (not a string scalar).
+            await sql`update pages set properties = ${sql.json(props as never)}, title = ${short}, updated_at = now() where id = ${row.id} and database_id = ${dbId}`;
           }
         } catch (err) {
           errors++;
@@ -435,7 +413,7 @@ async function main(): Promise<void> {
         }
         // Dedup identical text blocks while preserving order.
         const uniqueBlocks = [...new Set(detailBlocks)];
-        // (c) merged detail beyond 8000 chars is capped here;
+        // Merged detail beyond 8000 chars is capped here;
         // archived rows keep their own detail intact, so no data loss.
         const mergedDetail = uniqueBlocks.join('\n').slice(0, 8000);
 
@@ -476,8 +454,8 @@ async function main(): Promise<void> {
         mergedProps[MEMORY_PROPERTY.importance] = { number: maxImp };
         mergedProps[MEMORY_PROPERTY.pinned] = { checked: maxPinned };
 
-        const mergedStr = JSON.stringify(mergedProps);
-        await sql`update pages set properties = ${mergedStr}::jsonb, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
+        // Use sql.json() to ensure proper jsonb encoding.
+        await sql`update pages set properties = ${sql.json(mergedProps as never)}, updated_at = now() where id = ${survivorId} and database_id = ${dbId}`;
       }
 
       // Archive all duplicates (do not hard-delete).
