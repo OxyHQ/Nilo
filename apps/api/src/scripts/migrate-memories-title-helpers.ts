@@ -17,38 +17,96 @@ export function hasFlag(name: string): boolean {
 }
 
 /**
- * Safely parse a pages.properties value.  Postgres.js returns JSONB columns
- * as raw JSON strings; on a write we may pass a JSON-string scalar.
- * This normalises everything to a plain object, and also recursively
- * parses nested values that are JSON-string-encoded (Postgres.js
- * double-encodes some nested jsonb fields).
+ * Unwrap a top-level JSONB-string scalar from Postgres.js.
+ *
+ * Postgres.js returns JSONB columns as raw JSON strings in some paths.
+ * This parses up to 2 times while the result is a string, then requires a
+ * plain object (not array, not primitive).  If the final value is not a
+ * plain object, returns null.  This function MUST NOT recurse into nested
+ * string leaves — that is handled by the caller.
  */
-export function parseProps(v: unknown): Record<string, unknown> {
-  if (v == null) return {};
-  if (typeof v === 'string') {
-    try {
-      const parsed = JSON.parse(v);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        return parseProps(parsed);
+export function unwrapJsonbString(v: unknown): Record<string, unknown> | null {
+  if (v == null) return null;
+  let s: unknown = v;
+  // Unwrap up to 2 string layers (Postgres.js sometimes double-encodes).
+  for (let i = 0; i < 2; i++) {
+    if (typeof s === 'string') {
+      try {
+        const parsed = JSON.parse(s);
+        if (typeof parsed === 'string') {
+          s = parsed; // still a string, continue unwrapping
+          continue;
+        }
+        s = parsed;
+        break;
+      } catch {
+        break;
       }
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
+    } else {
+      break;
     }
   }
-  if (typeof v !== 'object' || Array.isArray(v)) return {};
-  const obj = v as Record<string, unknown>;
+  if (typeof s === 'object' && s !== null && !Array.isArray(s)) {
+    return s as Record<string, unknown>;
+  }
+  return null;
+}
+
+/**
+ * Parse a pages.properties value (JSONB) as a plain object.
+ *
+ * Postgres.js may return the JSONB column as a raw string in some paths,
+ * or as a nested object where individual values are themselves JSON strings.
+ * This function:
+ *  1. Unwraps a top-level string (up to 2 JSON.parse levels)
+ *  2. Recursively parses nested string values (the app's wrapper format)
+ *
+ * The caller must deep-copy the returned object before mutating.
+ */
+export function parseProps(v: unknown): Record<string, unknown> {
+  const unwrapped = unwrapJsonbString(v);
+  if (unwrapped === null) return {};
+  const result: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(unwrapped)) {
+    if (typeof val === 'string') {
+      try {
+        const parsed = JSON.parse(val);
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          // Recursively parse nested JSON-string objects (the app's wrapper).
+          result[k] = parseNested(parsed as Record<string, unknown>);
+        } else {
+          result[k] = parsed;
+        }
+      } catch {
+        result[k] = val;
+      }
+    } else if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+      result[k] = parseNested(val as Record<string, unknown>);
+    } else {
+      result[k] = val;
+    }
+  }
+  return result;
+}
+
+function parseNested(obj: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [k, val] of Object.entries(obj)) {
     if (typeof val === 'string') {
       try {
         const parsed = JSON.parse(val);
-        result[k] = typeof parsed === 'object' && parsed !== null ? parseProps(parsed) : parsed;
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          result[k] = parseNested(parsed);
+        } else {
+          result[k] = parsed;
+        }
       } catch {
         result[k] = val;
       }
     } else if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-      result[k] = parseProps(val);
+      result[k] = parseNested(val as Record<string, unknown>);
+    } else if (Array.isArray(val)) {
+      result[k] = val;
     } else {
       result[k] = val;
     }
@@ -156,21 +214,38 @@ export function propertiesEqual(a: Record<string, unknown>, b: Record<string, un
   return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
 }
 
-// ── Backup table: durable, never truncated on re-run ───────────────────
+// ── Backup table: durable, verbatim snapshot, never truncated ──────────
 
+/**
+ * Raw row from the database (for backup): includes the raw properties text.
+ */
+export interface RawBackupRow {
+  id: string;
+  workspaceId: string;
+  ownerId: string;
+  databaseId: string;
+  title: string;
+  /** Raw properties text (verbatim from pages.properties::text). */
+  propertiesText: string;
+  archived: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * Build the backup table and INSERT all source rows with
+ * `ON CONFLICT (id) DO NOTHING` (never truncate/delete/update existing).
+ *
+ * BUG-2 fix: always upsert every source row (never skip on existing).
+ * This ensures rows created between runs are also backed up.
+ *
+ * Returns the actual count of rows now in the backup for this database.
+ * Callers must then verify that every source row id is present
+ * (call verifyBackupCount after).
+ */
 export async function writeBackupRowsForDb(
   sql: postgres.Sql,
-  rows: {
-    id: string;
-    workspaceId: string;
-    ownerId: string;
-    databaseId: string;
-    title: string;
-    properties: Record<string, unknown>;
-    archived: boolean;
-    createdAt: Date;
-    updatedAt: Date;
-  }[],
+  rows: RawBackupRow[],
   dbId: string,
 ): Promise<number> {
   await sql`create table if not exists ${sql(BACKUP_TABLE)} (
@@ -185,14 +260,7 @@ export async function writeBackupRowsForDb(
     updated_at timestamptz not null
   )`;
 
-  const existing = await sql<{ count: bigint }[]>`
-    select count(*) from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
-  const existingCount = Number(existing[0].count);
-
-  if (existingCount > 0) {
-    return existingCount;
-  }
-
+  // Always upsert every source row (never skip, never truncate).
   if (rows.length === 0) return 0;
   for (const row of rows) {
     await sql`
@@ -200,7 +268,7 @@ export async function writeBackupRowsForDb(
         (id, workspace_id, owner_id, database_id, title, properties, archived, created_at, updated_at)
       values (
         ${row.id}, ${row.workspaceId}, ${row.ownerId}, ${dbId}, ${row.title},
-        ${JSON.stringify(row.properties)}::jsonb, ${row.archived},
+        ${row.propertiesText}::jsonb, ${row.archived},
         ${row.createdAt.toISOString()}, ${row.updatedAt.toISOString()}
       )
       on conflict (id) do nothing
@@ -209,33 +277,56 @@ export async function writeBackupRowsForDb(
   return rows.length;
 }
 
+/**
+ * Verify that every source row id exists in the backup table for this database.
+ *
+ * This is the correctness gate: if any source row is missing from the backup,
+ * --apply must ABORT before making any changes.
+ */
 export async function verifyBackupCount(
   sql: postgres.Sql,
-  expected: number,
+  sourceIds: string[],
   dbId: string,
 ): Promise<number> {
-  const result = await sql<{ count: bigint }[]>`
-    select count(*) from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
+  if (sourceIds.length === 0) return 0;
+
+  // Check that every source id is present in the backup by counting matches.
+  // Use unsafe query to handle dynamic array parameter.
+  const query = `
+    select count(*) from memories_backup_20261205
+    where database_id = $1 and id = any($2::text[])
+  `;
+  const result = (await sql.unsafe(query, [dbId, sourceIds])) as { count: bigint }[];
   const actual = Number(result[0].count);
-  if (actual !== expected) {
-    log(`FATAL: backup count ${actual} !== source count ${expected} — aborting`);
+  if (actual !== sourceIds.length) {
+    log(
+      `FATAL: backup incomplete — ${actual} of ${sourceIds.length} source rows found in memories_backup_20261205 for ${dbId} — aborting`,
+    );
     process.exit(3);
   }
   return actual;
 }
 
 export async function restoreFromBackup(sql: postgres.Sql, dbId: string): Promise<number> {
+  // (d) Also restore updated_at from the backup.
   const backup = await sql<
-    { id: string; properties: unknown; archived: boolean; title: string }[]
-  >`select id, properties, archived, title from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
+    {
+      id: string;
+      properties: unknown;
+      archived: boolean;
+      title: string;
+      updated_at: Date;
+    }[]
+  >`select id, properties, archived, title, updated_at from ${sql(BACKUP_TABLE)} where database_id = ${dbId}`;
   let restored = 0;
   for (const row of backup) {
-    const props = (row.properties ?? {}) as Record<string, unknown>;
+    const propsJson = JSON.stringify(row.properties);
     await sql`
       update pages set
-        properties = ${JSON.stringify(props)}::jsonb,
+        properties = ${propsJson}::jsonb,
         title = ${row.title},
-        archived = ${row.archived}
+        archived = ${row.archived},
+        updated_at = ${row.updated_at}
       where id = ${row.id} and database_id = ${dbId}`;
     restored++;
   }

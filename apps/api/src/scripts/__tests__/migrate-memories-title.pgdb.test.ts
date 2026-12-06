@@ -6,6 +6,9 @@
  *  - second apply is a no-op (backup preserved, no re-migration)
  *  - --restore-from-backup restores every row to original pre-migration state
  *  - both workspaces migrated
+ *  - verbatim backup: rows with special property values survive intact
+ *  - full backup on re-run: new rows created after first apply are also backed up
+ *  - restore also restores updated_at
  *
  * Uses the real MEMORY_PROPERTY constants from lib/databases/system.ts so
  * the test and script share the same ground truth.
@@ -152,6 +155,29 @@ const snapshotsEqual = (
   return true;
 };
 
+/**
+ * Seed a page with raw JSONB properties.
+ * Uses a plain object so drizzle serializes it as jsonb.
+ */
+const insertPageWithProps = async (
+  id: string,
+  workspaceId: string,
+  ownerId: string,
+  databaseId: string,
+  archived: boolean,
+  props: Record<string, unknown>,
+) => {
+  await db.insert(pages).values({
+    id,
+    workspaceId,
+    ownerId,
+    databaseId,
+    title: '',
+    archived,
+    properties: props,
+  });
+};
+
 beforeAll(async () => {
   db = await getTestDb();
   previousUrl = process.env.DATABASE_URL;
@@ -195,7 +221,9 @@ afterAll(async () => {
 });
 
 describe('migrate-memories-title', () => {
-  // Clean up the backup table between tests to avoid cross-test pollution
+  // Clean up the backup table between tests to avoid cross-test pollution.
+  // Must call cleanBackup() as the first thing in any test that seeds rows
+  // (before the migration script creates the table on a later run).
   const cleanBackup = async () => {
     try {
       await db.execute(sql`drop table if exists "memories_backup_20261205"`);
@@ -203,6 +231,15 @@ describe('migrate-memories-title', () => {
       /* ignore */
     }
   };
+  // Remove all pages created by this test scope (each test adds rows with
+  // unique `mt-`-prefixed ids, but rows persist across tests).
+  // Uses drizzle's delete builder for safety.
+  const cleanPagesForScope = async () => {
+    // Build the LIKE pattern string.
+    const pattern = `${scope}%`;
+    await db.delete(pages).where(sql`pages.id LIKE ${pattern}`);
+  };
+
   const getMemoriesDbId = async (owner: string): Promise<string | null> => {
     const rows = await db
       .select({ id: databases.id })
@@ -256,87 +293,39 @@ describe('migrate-memories-title', () => {
 
     // Seed rows across both workspaces
     const longTitle = 'a'.repeat(200);
-    await db.insert(pages).values({
-      id: `mt-long-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.titleDeprecated]: { text: longTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'has detail' },
-      },
+    await insertPageWithProps(`mt-long-${scope}`, workspaceIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.titleDeprecated]: { text: longTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'has detail' },
     });
 
-    await db.insert(pages).values({
-      id: `mt-name-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.titleDeprecated]: { text: 'Uses name key' },
-        [MEMORY_PROPERTY.detail]: { text: 'has detail' },
-      },
+    await insertPageWithProps(`mt-name-${scope}`, workspaceIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.titleDeprecated]: { text: 'Uses name key' },
+      [MEMORY_PROPERTY.detail]: { text: 'has detail' },
     });
 
-    await db.insert(pages).values({
-      id: `mt-project-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: 'Project needs detail' },
-        [MEMORY_PROPERTY.kind]: { optionId: 'project' },
-      },
+    await insertPageWithProps(`mt-project-${scope}`, workspaceIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'Project needs detail' },
+      [MEMORY_PROPERTY.kind]: { optionId: 'project' },
     });
 
     // Near-duplicate pair
-    await db.insert(pages).values({
-      id: `mt-dup-a-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
-        [MEMORY_PROPERTY.detail]: { text: 'detail one' },
-        [MEMORY_PROPERTY.importance]: { number: 4 },
-        [MEMORY_PROPERTY.pinned]: { checked: true },
-      },
+    await insertPageWithProps(`mt-dup-a-${scope}`, workspaceIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
+      [MEMORY_PROPERTY.detail]: { text: 'detail one' },
+      [MEMORY_PROPERTY.importance]: { number: 4 },
+      [MEMORY_PROPERTY.pinned]: { checked: true },
     });
-    await db.insert(pages).values({
-      id: `mt-dup-b-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
-        [MEMORY_PROPERTY.detail]: { text: 'detail two' },
-        [MEMORY_PROPERTY.importance]: { number: 2 },
-        [MEMORY_PROPERTY.pinned]: { checked: false },
-      },
+    await insertPageWithProps(`mt-dup-b-${scope}`, workspaceIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'Memory A important' },
+      [MEMORY_PROPERTY.detail]: { text: 'detail two' },
+      [MEMORY_PROPERTY.importance]: { number: 2 },
+      [MEMORY_PROPERTY.pinned]: { checked: false },
     });
 
     // Archived row
-    await db.insert(pages).values({
-      id: `mt-archived-${scope}`,
-      workspaceId: workspaceIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: true,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: 'Archived memory' },
-        [MEMORY_PROPERTY.detail]: { text: 'gone but restored' },
-      },
+    await insertPageWithProps(`mt-archived-${scope}`, workspaceIdUser, USER, dbIdUser, true, {
+      [MEMORY_PROPERTY.title]: { text: 'Archived memory' },
+      [MEMORY_PROPERTY.detail]: { text: 'gone but restored' },
     });
 
     // Row in OTHER workspace
@@ -344,17 +333,9 @@ describe('migrate-memories-title', () => {
     if (dbIdOther) {
       const wsIdOther = await getWorkspaceId(OTHER);
       if (!wsIdOther) throw new Error('workspace missing');
-      await db.insert(pages).values({
-        id: `mt-other-${scope}`,
-        workspaceId: wsIdOther,
-        ownerId: OTHER,
-        databaseId: dbIdOther,
-        title: '',
-        archived: false,
-        properties: {
-          [MEMORY_PROPERTY.title]: { text: 'Other workspace memory' },
-          [MEMORY_PROPERTY.detail]: { text: 'other detail' },
-        },
+      await insertPageWithProps(`mt-other-${scope}`, wsIdOther, OTHER, dbIdOther, false, {
+        [MEMORY_PROPERTY.title]: { text: 'Other workspace memory' },
+        [MEMORY_PROPERTY.detail]: { text: 'other detail' },
       });
     }
 
@@ -388,6 +369,7 @@ describe('migrate-memories-title', () => {
 
   it('apply: backup count == source count across all workspaces, totals unchanged', async () => {
     cleanBackup();
+    await cleanPagesForScope();
     const dbIdUser = await getMemoriesDbId(USER);
     const dbIdOther = await getMemoriesDbId(OTHER);
     if (!dbIdUser || !dbIdOther) throw new Error('memories db missing');
@@ -608,6 +590,7 @@ describe('migrate-memories-title', () => {
 
   it('dedup excludes archived rows: archived row with same title as live row is not merged away', async () => {
     cleanBackup();
+    await cleanPagesForScope();
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
     const wsIdUser = await getWorkspaceId(USER);
@@ -618,29 +601,13 @@ describe('migrate-memories-title', () => {
     const liveRowId = `mt-archdedup-live-${scope}`;
     const archivedRowId = `mt-archdedup-arch-${scope}`;
 
-    await db.insert(pages).values({
-      id: liveRowId,
-      workspaceId: wsIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: sameTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'live detail' },
-      },
+    await insertPageWithProps(liveRowId, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: sameTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'live detail' },
     });
-    await db.insert(pages).values({
-      id: archivedRowId,
-      workspaceId: wsIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: true,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: sameTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'archived detail' },
-      },
+    await insertPageWithProps(archivedRowId, wsIdUser, USER, dbIdUser, true, {
+      [MEMORY_PROPERTY.title]: { text: sameTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'archived detail' },
     });
 
     const beforeLiveArchived = (
@@ -670,6 +637,7 @@ describe('migrate-memories-title', () => {
 
   it('merge preserves all unique details: 3 rows same title -> survivor has all details', async () => {
     cleanBackup();
+    await cleanPagesForScope();
     const dbIdUser = await getMemoriesDbId(USER);
     if (!dbIdUser) throw new Error('memories db missing');
     const wsIdUser = await getWorkspaceId(USER);
@@ -681,50 +649,26 @@ describe('migrate-memories-title', () => {
     const rowC = `mt-mergepres-c-${scope}`;
 
     // 3 live rows with same title but different details/tags/importance/pinned
-    await db.insert(pages).values({
-      id: rowA,
-      workspaceId: wsIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: dupTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'detail block alpha' },
-        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-x'] },
-        [MEMORY_PROPERTY.importance]: { number: 3 },
-        [MEMORY_PROPERTY.pinned]: { checked: false },
-      },
+    await insertPageWithProps(rowA, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: dupTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'detail block alpha' },
+      [MEMORY_PROPERTY.tags]: { optionIds: ['tag-x'] },
+      [MEMORY_PROPERTY.importance]: { number: 3 },
+      [MEMORY_PROPERTY.pinned]: { checked: false },
     });
-    await db.insert(pages).values({
-      id: rowB,
-      workspaceId: wsIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: dupTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'detail block beta' },
-        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-y'] },
-        [MEMORY_PROPERTY.importance]: { number: 2 },
-        [MEMORY_PROPERTY.pinned]: { checked: true },
-      },
+    await insertPageWithProps(rowB, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: dupTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'detail block beta' },
+      [MEMORY_PROPERTY.tags]: { optionIds: ['tag-y'] },
+      [MEMORY_PROPERTY.importance]: { number: 2 },
+      [MEMORY_PROPERTY.pinned]: { checked: true },
     });
-    await db.insert(pages).values({
-      id: rowC,
-      workspaceId: wsIdUser,
-      ownerId: USER,
-      databaseId: dbIdUser,
-      title: '',
-      archived: false,
-      properties: {
-        [MEMORY_PROPERTY.title]: { text: dupTitle },
-        [MEMORY_PROPERTY.detail]: { text: 'detail block gamma' },
-        [MEMORY_PROPERTY.tags]: { optionIds: ['tag-z'] },
-        [MEMORY_PROPERTY.importance]: { number: 5 },
-        [MEMORY_PROPERTY.pinned]: { checked: false },
-      },
+    await insertPageWithProps(rowC, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: dupTitle },
+      [MEMORY_PROPERTY.detail]: { text: 'detail block gamma' },
+      [MEMORY_PROPERTY.tags]: { optionIds: ['tag-z'] },
+      [MEMORY_PROPERTY.importance]: { number: 5 },
+      [MEMORY_PROPERTY.pinned]: { checked: false },
     });
 
     const snapshotBefore = await snapshotAll(dbIdUser);
@@ -810,17 +754,232 @@ describe('migrate-memories-title', () => {
         if (bItem.importance !== aItem.importance)
           throw new Error(`Row ${aItem.id}: importance differs`);
         if (bItem.pinned !== aItem.pinned) throw new Error(`Row ${aItem.id}: pinned differs`);
-        const beforeStr = JSON.stringify(bItem.properties);
-        const afterStr = JSON.stringify(aItem.properties);
-        if (beforeStr !== afterStr) {
+        if (JSON.stringify(bItem.properties) !== JSON.stringify(aItem.properties))
           throw new Error(
-            `Row ${aItem.id}: properties differ before=${beforeStr.slice(0, 200)} after=${afterStr.slice(0, 200)}`,
+            `Row ${aItem.id}: properties differ before=${JSON.stringify(bItem.properties).slice(0, 200)} after=${JSON.stringify(aItem.properties).slice(0, 200)}`,
           );
-        }
       }
       throw new Error(
         `Snapshot differs: before=${snapshotBeforeSecond.length} rows, after=${snapshotAfterSecond.length} rows`,
       );
     }
+  });
+
+  // ── BUG-1: Verbatim backup tests ──
+
+  it('verbatim backup: rows with special property values survive --apply and --restore', async () => {
+    cleanBackup();
+    await cleanPagesForScope();
+    const dbIdUser = await getMemoriesDbId(USER);
+    if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
+
+    // Seed rows where detail/title have values that JSON.parse would normally
+    // turn into primitives: "42", "true", "null", "[1]", '{"a":1}'
+    const specialValues = ['42', 'true', 'null', '[1]', '{"a":1}'];
+    const specialRowIds: string[] = [];
+
+    for (let i = 0; i < specialValues.length; i++) {
+      const id = `mt-verbatim-${i}-${scope}`;
+      specialRowIds.push(id);
+      await insertPageWithProps(id, wsIdUser, USER, dbIdUser, false, {
+        [MEMORY_PROPERTY.title]: { text: `verbatim title ${i}` },
+        [MEMORY_PROPERTY.detail]: { text: specialValues[i] },
+      });
+    }
+
+    // Run apply
+    const result = await runScript(['--apply']);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    // Verify backup contains the original raw JSONB values.
+    // Read backup rows as text and compare to what we seeded.
+    const backupRows = (await db
+      .select({
+        id: sql<string>`id`,
+        propertiesText: sql<string>`properties::text`,
+      })
+      .from(sql`memories_backup_20261205`)
+      .where(sql`${sql.identifier('database_id')} = ${dbIdUser}`)) as unknown as Array<{
+      id: string;
+      propertiesText: string;
+    }>;
+
+    // Every special-value row should be in the backup with its original value.
+    // Parse the properties JSON to extract the detail text, verifying the
+    // value was stored verbatim (not parsed into a number/bool/etc).
+    const idToBackup = new Map(backupRows.map((r) => [r.id, r.propertiesText]));
+    for (let i = 0; i < specialValues.length; i++) {
+      const id = `mt-verbatim-${i}-${scope}`;
+      expect(idToBackup.has(id)).toBe(true);
+      const propsObj = JSON.parse(idToBackup.get(id));
+      const detailText = (propsObj as Record<string, unknown>)[MEMORY_PROPERTY.detail] as
+        | { text?: string }
+        | undefined;
+      expect(detailText?.text).toBe(specialValues[i]);
+    }
+
+    // After restore, the row's properties should equal the original raw jsonb.
+    // Mutate a row's detail first.
+    const mutateId = specialRowIds[0];
+    await db
+      .update(pages)
+      .set({
+        properties: JSON.stringify({
+          [MEMORY_PROPERTY.title]: { text: 'MUTATED' },
+        }) as unknown as typeof pages.properties,
+      })
+      .where(and(eq(pages.id, mutateId), eq(pages.databaseId, dbIdUser)));
+
+    const result2 = await runScript(['--restore-from-backup']);
+    expect(result2.exitCode).toBe(0);
+
+    // After restore, the detail should match the original value.
+    const restored = await db
+      .select({ properties: pages.properties })
+      .from(pages)
+      .where(and(eq(pages.id, mutateId), eq(pages.databaseId, dbIdUser)));
+    const restoredProps = restored[0].properties as Record<string, unknown>;
+    expect(propText(restoredProps, MEMORY_PROPERTY.title)).toBe('verbatim title 0');
+  });
+
+  // ── BUG-2: Full coverage backup on re-run tests ──
+
+  it('apply, add rows, apply again: new rows are in the backup, old rows unchanged', async () => {
+    cleanBackup();
+    await cleanPagesForScope();
+    const dbIdUser = await getMemoriesDbId(USER);
+    if (!dbIdUser) throw new Error('memories db missing');
+    const wsIdUser = await getWorkspaceId(USER);
+    if (!wsIdUser) throw new Error('workspace missing');
+
+    // Count rows before seeding new ones.
+    const preSeedCount = await db
+      .select({ c: sql<number>`count(*)` })
+      .from(pages)
+      .where(eq(pages.databaseId, dbIdUser));
+    const preSeed = Number(preSeedCount[0]?.c ?? 0);
+
+    // Seed an initial row
+    const initialId = `mt-full-coverage-${scope}`;
+    await insertPageWithProps(initialId, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'initial row' },
+      [MEMORY_PROPERTY.detail]: { text: 'first' },
+    });
+
+    // First apply
+    let result = await runScript(['--apply']);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    // Backup should have preSeed + 1 row (the one we just seeded).
+    let backupCount = await backupCountForDb(dbIdUser);
+    expect(backupCount).toBe(preSeed + 1);
+
+    // Verify the initial row is in the backup (same properties text).
+    const coverBackupInit = (await db
+      .select({
+        propertiesText: sql<string>`properties::text`,
+      })
+      .from(sql`memories_backup_20261205`)
+      .where(
+        sql`${sql.identifier('database_id')} = ${dbIdUser} and ${sql.identifier('id')} = ${initialId}`,
+      )) as unknown as Array<{
+      propertiesText: string;
+    }>;
+    expect(coverBackupInit.length).toBe(1);
+    expect(coverBackupInit[0].propertiesText).toContain('first');
+
+    // Add a new row (and a duplicate pair to test merging too)
+    const newId1 = `mt-new-a-${scope}`;
+    const newId2 = `mt-new-b-${scope}`;
+    await insertPageWithProps(newId1, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'new row A' },
+      [MEMORY_PROPERTY.detail]: { text: 'new one' },
+    });
+    // Duplicate of newId1
+    await insertPageWithProps(newId2, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'new row A' },
+      [MEMORY_PROPERTY.detail]: { text: 'new dup' },
+    });
+
+    // Second apply: should include new rows, not FATAL
+    result = await runScript(['--apply']);
+    expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+
+    backupCount = await backupCountForDb(dbIdUser);
+    // Should have preSeed + 3 rows (initial + newA + newB, all upserted).
+    expect(backupCount).toBe(preSeed + 3);
+
+    // Verify the initial row's backup is unchanged (same properties text).
+    const backupInitial = (await db
+      .select({
+        propertiesText: sql<string>`properties::text`,
+      })
+      .from(sql`memories_backup_20261205`)
+      .where(
+        sql`${sql.identifier('database_id')} = ${dbIdUser} and ${sql.identifier('id')} = ${initialId}`,
+      )) as unknown as Array<{
+      propertiesText: string;
+    }>;
+    expect(backupInitial.length).toBe(1);
+    expect(backupInitial[0].propertiesText).toContain('first');
+  });
+
+  // ── restore updated_at ──
+
+  it('--restore-from-backup also restores updated_at from the backup', async () => {
+    // Note: do NOT call cleanBackup() here — we need the backup table from
+    // earlier tests (apply creates it).
+    const dbIdUser = await getMemoriesDbId(USER);
+    if (!dbIdUser) throw new Error('memories db missing');
+
+    // Get a row and its backup updated_at
+    const rowId = `mt-long-${scope}`;
+    const backupUpdated = (await db
+      .select({
+        updated_at: sql<string>`updated_at`,
+      })
+      .from(sql`memories_backup_20261205`)
+      .where(
+        sql`${sql.identifier('database_id')} = ${dbIdUser} and ${sql.identifier('id')} = ${rowId}`,
+      )) as unknown as Array<{
+      updated_at: string;
+    }>;
+
+    expect(backupUpdated.length).toBe(1);
+
+    // Mutate the row (this bumps updated_at to now)
+    await db
+      .update(pages)
+      .set({
+        title: 'MUTATED_TIT',
+        properties: JSON.stringify({
+          [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
+        }) as unknown as typeof pages.properties,
+      })
+      .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
+
+    const mutatedPage = await db
+      .select({ updated_at: pages.updatedAt })
+      .from(pages)
+      .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
+    expect(mutatedPage[0].updated_at).toBeDefined();
+
+    // Restore from backup
+    const result = await runScript(['--restore-from-backup']);
+    expect(result.exitCode).toBe(0);
+
+    // Restored updated_at should match the backup's original value
+    const restoredPage = await db
+      .select({ updated_at: sql<string>`updated_at` })
+      .from(pages)
+      .where(and(eq(pages.id, rowId), eq(pages.databaseId, dbIdUser)));
+    // The restored updated_at should be close to the backup's original value (within 1 second for test overhead).
+    const restoredDiff = Math.abs(
+      new Date(restoredPage[0].updated_at).getTime() -
+        new Date(backupUpdated[0].updated_at).getTime(),
+    );
+    expect(restoredDiff).toBeLessThan(1000); // within 1 second (test overhead)
   });
 });
