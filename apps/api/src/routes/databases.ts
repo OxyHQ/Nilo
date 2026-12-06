@@ -1519,6 +1519,7 @@ router.get('/:id/rows', async (req: Request, res: Response) => {
         { filters: viewFilter, sorts: view?.sorts, search: query.search },
         propertyById,
         groupSpec,
+        db.systemKey === 'memories' ? 'memories' : undefined,
       );
       const [page, counts] = await Promise.all([
         listViewRows(handle, db.id, compiled, { size: pageSize, cursor }),
@@ -2096,7 +2097,13 @@ router.get('/:id/views/:viewId/calculations', async (req: Request, res: Response
         const spec = await resolveGroupSpec(grouping, propertyById, timeZone, view.config, (p) =>
           numberBoundsInSql(handle, db.id, p),
         );
-        const compiled = compileView(db.id, { filters: view.filters, search }, propertyById, spec);
+        const compiled = compileView(
+          db.id,
+          { filters: view.filters, search },
+          propertyById,
+          spec,
+          db.systemKey === 'memories' ? 'memories' : undefined,
+        );
         const [whole, grouped] = await Promise.all([
           calculationsInSql(handle, compiled, requested),
           spec ? groupCalculationsInSql(handle, compiled, requested) : null,
@@ -2179,7 +2186,13 @@ router.get('/:id/views/:viewId/chart', async (req: Request, res: Response) => {
       spec = await resolveGroupSpec(axis, propertyById, timeZone, {}, (p) =>
         numberBoundsInSql(handle, db.id, p),
       );
-      const compiled = compileView(db.id, { filters: view.filters, search }, propertyById, spec);
+      const compiled = compileView(
+        db.id,
+        { filters: view.filters, search },
+        propertyById,
+        spec,
+        db.systemKey === 'memories' ? 'memories' : undefined,
+      );
       byKey = await listViewGroups(
         handle,
         compiled,

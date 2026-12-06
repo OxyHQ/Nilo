@@ -131,10 +131,10 @@ export const MEMORY_KINDS: { id: string; name: string; color: SelectColor }[] = 
   { id: 'decision', name: 'Decision', color: 'red' },
 ];
 
-function memorySchema(): DatabaseSchema {
+export function memorySchema(): DatabaseSchema {
   return {
     properties: [
-      { id: MEMORY_PROPERTY.title, name: 'Memory', type: 'text' },
+      { id: MEMORY_PROPERTY.title, name: 'Title', type: 'text' },
       { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
       {
         id: MEMORY_PROPERTY.kind,
