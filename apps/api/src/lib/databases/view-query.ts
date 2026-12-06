@@ -679,10 +679,11 @@ export function compileView(
   if (view.search) {
     const search = sql`${view.search.toLowerCase()}::text`;
     if (systemKey === 'memories') {
-      // The memories database has `memory_detail` in `pages.properties`:
-      // search both the title and the full detail field.
+      // The memories database has `memory_detail` in `pages.properties`;
+      // search both the title and the full detail field, parenthesised so
+      // the OR stays inside the WHERE clause (AND joins all conditions).
       conditions.push(
-        sql`strpos(${lowered(sql`${pages.title}`)}, ${search}) > 0 or strpos(lower(${pages.properties}->>'memory_detail'), ${search}) > 0`,
+        sql`(strpos(${lowered(sql`${pages.title}`)}, ${search}) > 0 or strpos(lower(coalesce(${pages.properties}->>'memory_detail', '')), ${search}) > 0)`,
       );
     } else {
       conditions.push(sql`strpos(${lowered(sql`${pages.title}`)}, ${search}) > 0`);

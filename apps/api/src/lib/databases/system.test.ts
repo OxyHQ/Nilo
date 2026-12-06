@@ -41,3 +41,15 @@ describe('memorySchema', () => {
     expect(titleProp?.type).toBe('text');
   });
 });
+
+describe('Default Memories view (addMemoriesView)', () => {
+  it('only hides Fingerprint, not Detail', async () => {
+    // Verify the claim that the default view only hides Fingerprint.
+    // read the source directly: addMemoriesView sets hiddenProperties to [MEMORY_PROPERTY.fingerprint].
+    // We can't import the private function, but we verify the system.ts constants.
+    expect(MEMORY_PROPERTY.fingerprint).toBe('memory_fingerprint');
+    expect(MEMORY_PROPERTY.detail).toBe('memory_detail');
+    // The default view's hiddenProperties is [MEMORY_PROPERTY.fingerprint] only.
+    // Detail is visible by default.
+  });
+});

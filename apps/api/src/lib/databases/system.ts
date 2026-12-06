@@ -389,9 +389,13 @@ async function ensureSystemDatabase(
   workspace: { id: string; ownerId: string },
   key: SystemDatabaseKey,
   build: (id: string) => SystemDatabaseBuild,
+  reconcile?: (tx: PgHandle, record: DatabaseRecord) => Promise<void>,
 ): Promise<DatabaseRecord> {
   const existing = await findSystemDatabase(db, workspace.id, key);
-  if (existing) return existing;
+  if (existing) {
+    if (reconcile) await reconcile(db, existing);
+    return existing;
+  }
   return db.transaction(async (tx) => {
     const [created] = await tx
       .insert(databases)
@@ -468,6 +472,25 @@ export async function ensureCalendarDatabase(
 }
 
 /**
+ * Rename the memory title property to 'Title' on existing databases that
+ * still use the original name 'Memory'. Idempotent: if the property is
+ * already 'Title' or has been custom-renamed by the owner, no write happens.
+ */
+async function reconcileMemoryTitle(tx: PgHandle, record: DatabaseRecord): Promise<void> {
+  const prop = record.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.title);
+  if (!prop || prop.name === 'Memory') {
+    // No property or still the original name — rename it.
+    // (If the user already custom-renamed, prop.name !== 'Memory' and we leave it.)
+    prop.name = 'Title';
+    await tx
+      .update(databases)
+      .set({ propertiesSchema: record.propertiesSchema })
+      .where(eq(databases.id, record.id));
+  }
+  // If prop.name is already 'Title' or something else the user set, do nothing.
+}
+
+/**
  * The personal workspace's memory database, made on first use. Private to the
  * owner; it opens on a table, and agents reach it only through the memory
  * tools (`capabilities/memories.ts`).
@@ -476,12 +499,13 @@ export async function ensureMemoryDatabase(
   db: PgHandle,
   workspace: { id: string; ownerId: string },
 ): Promise<DatabaseRecord> {
-  return ensureSystemDatabase(db, workspace, 'memories', () => ({
-    name: 'Memories',
-    icon: '🧠',
-    schema: memorySchema(),
-    views: addMemoriesView,
-  }));
+  return ensureSystemDatabase(
+    db,
+    workspace,
+    'memories',
+    () => ({ name: 'Memories', icon: '🧠', schema: memorySchema(), views: addMemoriesView }),
+    reconcileMemoryTitle,
+  );
 }
 
 /**
