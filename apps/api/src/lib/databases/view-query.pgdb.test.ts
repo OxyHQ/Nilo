@@ -949,3 +949,248 @@ describe('calculations in SQL', () => {
     // Every calculation of every group of thirty-six views: long on a CI runner, not stuck.
   }, 120_000);
 });
+
+/** Search on the memories system database also matches `memory_detail`. */
+describe('memories system database search includes detail', () => {
+  let db: TestDatabase;
+  let workspaceId: string;
+  let memoriesId: string;
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    workspaceId = await seedWorkspace(db, 'memories-search');
+    const [mem] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Memories',
+        ownerId: 'u-ana',
+        systemKey: 'memories',
+        propertiesSchema: {
+          properties: [
+            { id: 'memory_title', name: 'Title', type: 'text' },
+            { id: 'memory_detail', name: 'Detail', type: 'text' },
+            { id: 'memory_fingerprint', name: 'Fingerprint', type: 'text' },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+    memoriesId = mem.id;
+
+    // Row A: title matches "sun", detail does not.
+    // Row B: title does not match, detail matches "sun".
+    // Row C: neither title nor detail matches "sun".
+    await db
+      .insert(pages)
+      .values([
+        {
+          workspaceId,
+          databaseId: memoriesId,
+          title: 'Sunny day',
+          properties: { memory_title: { text: 'Sunny day' }, memory_fingerprint: { text: 'abc' } },
+          ownerId: 'u-ana',
+          archived: false,
+          template: false,
+          order: 1,
+        },
+        {
+          workspaceId,
+          databaseId: memoriesId,
+          title: 'Rainy night',
+          properties: {
+            memory_title: { text: 'Rainy night' },
+            memory_detail: { text: 'The sun rose at dawn' },
+            memory_fingerprint: { text: 'def' },
+          },
+          ownerId: 'u-ana',
+          archived: false,
+          template: false,
+          order: 2,
+        },
+        {
+          workspaceId,
+          databaseId: memoriesId,
+          title: 'Cloudy sky',
+          properties: { memory_title: { text: 'Cloudy sky' }, memory_fingerprint: { text: 'ghi' } },
+          ownerId: 'u-ana',
+          archived: false,
+          template: false,
+          order: 3,
+        },
+      ])
+      .returning({ id: pages.id });
+  });
+
+  afterAll(async () => {
+    await closeTestDb();
+  });
+
+  it('returns the row whose title matches the query', async () => {
+    const compiled = compileView(memoriesId, { search: 'Sunny' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where)
+      .orderBy(pages.order);
+    expect(rows.map((r) => r.title)).toEqual(['Sunny day']);
+  });
+
+  it('returns the row whose detail matches the query', async () => {
+    const compiled = compileView(memoriesId, { search: 'sun' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where)
+      .orderBy(pages.order);
+    // Both "Sunny day" (title match) and "Rainy night" (detail match "sun") should appear.
+    const titles = rows.map((r) => r.title);
+    expect(titles).toContain('Sunny day');
+    expect(titles).toContain('Rainy night');
+    expect(titles).not.toContain('Cloudy sky');
+  });
+
+  it('returns nothing when neither title nor detail match', async () => {
+    const compiled = compileView(memoriesId, { search: 'xyz' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('non-memory databases still search only the title', async () => {
+    const otherId = (
+      await db
+        .insert(databases)
+        .values({
+          workspaceId,
+          name: 'Other',
+          ownerId: 'u-ana',
+          propertiesSchema: { properties: [{ id: 'name', name: 'Name', type: 'text' }] },
+        })
+        .returning({ id: databases.id })
+    )[0].id;
+    const compiled = compileView(otherId, { search: 'test' }, new Map());
+    // No systemKey: title-only search.
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where);
+    // No rows have "test" in title, so the result is empty.
+    expect(rows).toHaveLength(0);
+  });
+
+  it('does not return rows from other databases when searching memories', async () => {
+    // Create a second database with a row whose detail contains the search term.
+    const otherId = (
+      await db
+        .insert(databases)
+        .values({
+          workspaceId,
+          name: 'OtherDB',
+          ownerId: 'u-ana',
+          systemKey: 'notes', // different system database
+          propertiesSchema: {
+            properties: [
+              { id: 'name', name: 'Name', type: 'text' },
+              { id: 'memory_detail', name: 'Detail', type: 'text' },
+            ],
+          },
+        })
+        .returning({ id: databases.id })
+    )[0].id;
+    await db.insert(pages).values({
+      workspaceId,
+      databaseId: otherId,
+      title: 'Not a memory',
+      properties: {
+        memory_detail: { text: 'This has sun in the detail field' },
+      },
+      ownerId: 'u-ana',
+      archived: false,
+      template: false,
+      order: 99,
+    });
+    // Searching the memories database with systemKey='memories' must NOT
+    // leak rows from the other database.
+    const compiled = compileView(memoriesId, { search: 'sun' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title, databaseId: pages.databaseId })
+      .from(pages)
+      .where(compiled.where);
+    expect(rows.map((r) => r.title)).toEqual(['Sunny day', 'Rainy night']);
+    expect(rows.every((r) => r.databaseId === memoriesId)).toBe(true);
+  });
+
+  it('excludes archived rows when searching memories', async () => {
+    await db.insert(pages).values({
+      workspaceId,
+      databaseId: memoriesId,
+      title: 'Archived sun',
+      properties: { memory_title: { text: 'Archived sun' }, memory_fingerprint: { text: 'xyz' } },
+      ownerId: 'u-ana',
+      archived: true,
+      template: false,
+      order: 10,
+    });
+    const compiled = compileView(memoriesId, { search: 'sun' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where);
+    const titles = rows.map((r) => r.title);
+    expect(titles).toContain('Sunny day');
+    expect(titles).toContain('Rainy night');
+    // Archived row must not appear even though its title contains "sun".
+    expect(titles).not.toContain('Archived sun');
+  });
+
+  it('excludes template rows when searching memories', async () => {
+    await db.insert(pages).values({
+      workspaceId,
+      databaseId: memoriesId,
+      title: 'Template sun',
+      properties: { memory_title: { text: 'Template sun' }, memory_fingerprint: { text: 'tpl' } },
+      ownerId: 'u-ana',
+      archived: false,
+      template: true,
+      order: 20,
+    });
+    const compiled = compileView(memoriesId, { search: 'sun' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where);
+    const titles = rows.map((r) => r.title);
+    expect(titles).toContain('Sunny day');
+    expect(titles).toContain('Rainy night');
+    // Template row must not appear.
+    expect(titles).not.toContain('Template sun');
+  });
+
+  it('null/missing memory_detail still matches on title', async () => {
+    // Row with no memory_detail property at all — must still match on title.
+    await db.insert(pages).values({
+      workspaceId,
+      databaseId: memoriesId,
+      title: 'Just title sun',
+      properties: {
+        memory_title: { text: 'Just title sun' },
+        memory_fingerprint: { text: 'nodetail' },
+      },
+      ownerId: 'u-ana',
+      archived: false,
+      template: false,
+      order: 30,
+    });
+    const compiled = compileView(memoriesId, { search: 'sun' }, new Map(), undefined, 'memories');
+    const rows = await db
+      .select({ id: pages.id, title: pages.title })
+      .from(pages)
+      .where(compiled.where);
+    const titles = rows.map((r) => r.title);
+    expect(titles).toContain('Just title sun');
+    expect(titles).toContain('Sunny day');
+    expect(titles).toContain('Rainy night');
+  });
+});

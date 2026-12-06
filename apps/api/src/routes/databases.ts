@@ -531,6 +531,32 @@ function refuse(res: Response, refusal: Refusal | null): boolean {
   return true;
 }
 
+/**
+ * Title text search: for the memories system database, also checks the
+ * `memory_detail` property stored in `pages.properties`. This mirrors the
+ * SQL condition in `compileView()` so the JS path agrees with the SQL path.
+ */
+function titleSearch(
+  title: string,
+  needle: string,
+  systemKey: string | null,
+  properties?: Record<string, unknown>,
+): boolean {
+  if (title.toLowerCase().includes(needle)) return true;
+  if (systemKey === 'memories' && properties) {
+    const detail = properties.memory_detail;
+    if (
+      detail &&
+      typeof detail === 'object' &&
+      'text' in detail &&
+      typeof (detail as { text?: string }).text === 'string'
+    ) {
+      return (detail as { text: string }).text.toLowerCase().includes(needle);
+    }
+  }
+  return false;
+}
+
 function assertWorkspace(req: Request, res: Response): string | null {
   const workspaceId = req.workspace?.id;
   if (!workspaceId) {
@@ -1487,7 +1513,7 @@ router.get('/:id/rows', async (req: Request, res: Response) => {
       );
       if (query.search) {
         const needle = query.search.toLowerCase();
-        filtered = filtered.filter((r) => r.title.toLowerCase().includes(needle));
+        filtered = filtered.filter((r) => titleSearch(r.title, needle, db.systemKey, r.properties));
       }
       if (viewFilter && viewFilter.kind === 'group' && viewFilter.filters.length > 0) {
         filtered = filtered.filter((r) => evaluateFilter(viewFilter, r, propertyById));
@@ -1519,6 +1545,7 @@ router.get('/:id/rows', async (req: Request, res: Response) => {
         { filters: viewFilter, sorts: view?.sorts, search: query.search },
         propertyById,
         groupSpec,
+        db.systemKey === 'memories' ? 'memories' : undefined,
       );
       const [page, counts] = await Promise.all([
         listViewRows(handle, db.id, compiled, { size: pageSize, cursor }),
@@ -2006,7 +2033,7 @@ async function computedViewRows(
     properties: { ...row.properties, ...derived.get(row.id) },
   }));
   const shown = every
-    .filter((row) => !needle || row.title.toLowerCase().includes(needle))
+    .filter((row) => !needle || titleSearch(row.title, needle, db.systemKey, row.properties))
     .filter((row) => filter.kind !== 'group' || evaluateFilter(filter, row, propertyById));
   return { shown, every };
 }
@@ -2096,7 +2123,13 @@ router.get('/:id/views/:viewId/calculations', async (req: Request, res: Response
         const spec = await resolveGroupSpec(grouping, propertyById, timeZone, view.config, (p) =>
           numberBoundsInSql(handle, db.id, p),
         );
-        const compiled = compileView(db.id, { filters: view.filters, search }, propertyById, spec);
+        const compiled = compileView(
+          db.id,
+          { filters: view.filters, search },
+          propertyById,
+          spec,
+          db.systemKey === 'memories' ? 'memories' : undefined,
+        );
         const [whole, grouped] = await Promise.all([
           calculationsInSql(handle, compiled, requested),
           spec ? groupCalculationsInSql(handle, compiled, requested) : null,
@@ -2179,7 +2212,13 @@ router.get('/:id/views/:viewId/chart', async (req: Request, res: Response) => {
       spec = await resolveGroupSpec(axis, propertyById, timeZone, {}, (p) =>
         numberBoundsInSql(handle, db.id, p),
       );
-      const compiled = compileView(db.id, { filters: view.filters, search }, propertyById, spec);
+      const compiled = compileView(
+        db.id,
+        { filters: view.filters, search },
+        propertyById,
+        spec,
+        db.systemKey === 'memories' ? 'memories' : undefined,
+      );
       byKey = await listViewGroups(
         handle,
         compiled,

@@ -667,6 +667,8 @@ export function compileView(
   propertyById: Map<string, DatabaseProperty>,
   /** Grouped, its rows come group by group (`groups.ts`), each in its view's order. */
   groupBy: GroupSpec | null = null,
+  /** The database's system key, so the memories view also searches its detail column. */
+  systemKey?: 'memories',
 ): CompiledView {
   const conditions: SQL[] = [
     sql`${pages.databaseId} = ${databaseId}`,
@@ -675,9 +677,17 @@ export function compileView(
     sql`${pages.template} = false`,
   ];
   if (view.search) {
-    conditions.push(
-      sql`strpos(${lowered(sql`${pages.title}`)}, ${view.search.toLowerCase()}::text) > 0`,
-    );
+    const search = sql`${view.search.toLowerCase()}::text`;
+    if (systemKey === 'memories') {
+      // The memories database has `memory_detail` in `pages.properties`;
+      // search both the title and the full detail field, parenthesised so
+      // the OR stays inside the WHERE clause (AND joins all conditions).
+      conditions.push(
+        sql`(strpos(${lowered(sql`${pages.title}`)}, ${search}) > 0 or strpos(lower(coalesce(${pages.properties}->>'memory_detail', '')), ${search}) > 0)`,
+      );
+    } else {
+      conditions.push(sql`strpos(${lowered(sql`${pages.title}`)}, ${search}) > 0`);
+    }
   }
   // Only a group filters, as in the JS path; an empty one passes every row.
   if (view.filters?.kind === 'group') conditions.push(compileFilter(view.filters, propertyById));
