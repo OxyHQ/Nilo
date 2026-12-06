@@ -475,18 +475,25 @@ export async function ensureCalendarDatabase(
  * Rename the memory title property to 'Title' on existing databases that
  * still use the original name 'Memory'. Idempotent: if the property is
  * already 'Title' or has been custom-renamed by the owner, no write happens.
+ *
+ * In production the title property may have id 'memory_title' (new databases)
+ * or 'name' (NAME_PROPERTY_ID, mirrored from the shared Name property). Both
+ * are handled.
  */
 async function reconcileMemoryTitle(tx: PgHandle, record: DatabaseRecord): Promise<void> {
-  const prop = record.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.title);
+  const prop = record.propertiesSchema.properties.find(
+    (p) => p.id === MEMORY_PROPERTY.title || p.id === NAME_PROPERTY_ID,
+  );
   if (prop && prop.name === 'Memory') {
     prop.name = 'Title';
+    const titleId = prop.id === MEMORY_PROPERTY.title ? 'memory_title' : 'name';
     await tx
       .update(databases)
       .set({ propertiesSchema: record.propertiesSchema })
       .where(
         and(
           eq(databases.id, record.id),
-          sql`properties_schema->'properties' @> '[{"id":"memory_title","name":"Memory"}]'`,
+          sql`properties_schema->'properties' @> '${sql.raw(`[{"id":"${titleId}","name":"Memory"}]`)}'`,
         ),
       );
     // Refresh the local schema copy so the returned record is consistent.
