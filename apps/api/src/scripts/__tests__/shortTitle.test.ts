@@ -8,9 +8,8 @@
  *  3. Ensures ≥ 4 words by joining segments
  *  4. Caps at 15 words AND 120 chars at word boundaries
  *  5. Fixes unbalanced '(' / '"' by cutting back before the opener
- *  6. Strips trailing punctuation; never returns empty; always ≤ 120 chars
+ *  6. Strips trailing punctuation; always ≤ 120 chars
  *  7. Drops dangling stopwords
- *  8. Removes trailing parenthetical tags (owner requirement)
  */
 import { describe, expect, it } from 'vitest';
 import { shortTitle } from '../migrate-memories-title-helpers.js';
@@ -22,81 +21,78 @@ const fixtures = [
     input:
       'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO): types short_term/long_term/preference/situation/pending task, valid_until and follow_up_at, supersedes, source and confidence, semantic search with decay, user view/delete, sensitive excluded; existing memories migrate to long_term.',
     expected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO)',
-    oldExpected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO)',
+    hasOxySo: false,
   },
   {
     input:
       'On 2026-12-04 Nate said the oxy.so newsroom and press kit entry for The Global World Journal article must NOT carry any "published in collaboration with Oxy" line (it\'s a favor from a trusted friend of a friend); never pitch it as independent coverage or "As seen in". GWJ is not owned by Nate.',
     expected:
       'On 2026-12-04 Nate said the oxy.so newsroom and press kit entry for The Global World',
-    oldExpected: 'On 2026-12-04 Nate said the oxy',
+    hasOxySo: true,
   },
   {
     input:
       'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin panel: refund, void or hold any payment, freeze accounts for fraud, non-delivery, disputes or authority orders; every action logged with reason and store notified; money from store balance.',
     expected:
       'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin',
-    oldExpected:
-      'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin',
+    hasOxySo: false,
   },
   {
     input:
       'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals), out of the Oxy API; all apps use the CrowdSource SDK with the same rules; users consent once via Oxy sign-in; CTO implements, Legan legal side, Grokio reviews.',
     expected:
       'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals)',
-    oldExpected:
-      'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals),',
+    hasOxySo: false,
   },
   {
     input:
       'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado"); only the Boost button and balance, plus a setting to hide boosts; legal under DSA small-company exemption; political posts can\'t be boosted and companies boosting commercial posts must disclose it.',
     expected: 'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado")',
-    oldExpected: 'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado")',
+    hasOxySo: false,
   },
   {
     input:
       'Equipo de asistentes de Oxy: Grokio (general), Chiefy (coordinación), Devlin (ingeniería), Proddy (producto), Marketo (marketing), Gitty (resumen GitHub), Quinn (QA), Mento (Mention), Penn (perfil de Nate en Mention), Soshie (cuentas de Oxy en Mention) y Helpy (soporte).',
     expected: 'Equipo de asistentes de Oxy',
-    oldExpected: 'Equipo de asistentes de Oxy',
+    hasOxySo: false,
   },
   {
     input:
       "Team advice on Horizon (2026-12-03): frame it as a mutual-aid network run by a separate nonprofit foundation, never present Commons as an official ID, require GDPR explicit consent and human review of aid decisions; converting Oxy to a Delaware PBC is Nate's decision.",
     expected: 'Team advice on Horizon (2026-12-03)',
-    oldExpected: 'Team advice on Horizon (2026-12-03)',
+    hasOxySo: false,
   },
   {
     input:
       "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future 'alternative government': Commons App as each person's Oxy identity, aid programs on Homiio, Mercaria, Peable and Mention, and an open world-data API starting with Palestine stats; needs funding.",
     expected:
       "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future 'alternative government'",
-    oldExpected: 'On 2026-12-03 Nate described Horizon (oxy',
+    hasOxySo: true,
   },
   {
     input:
       'On 2026-12-02 Nate asked to launch Oxy One: central subscription bought in Oxy Accounts bundling per-app subscriptions (Mention Plus, Alia, Inbox Plus, etc.) per oxy.so/one; access via Peable per-app permissions; CTO builds it after Mention Plus is in production.',
     expected: 'On 2026-12-02 Nate asked to launch Oxy One',
-    oldExpected: 'On 2026-12-02 Nate asked to launch Oxy One',
+    hasOxySo: true,
   },
   {
     input:
       'Peable structure (2026-12-02): Oxy\'s own sales charge directly to Oxy\'s own Stripe account (no connected account, no 2%, no KYC), shown in Orbit as a first-party "Oxy" merchant panel; only third-party Mercaria stores get hidden connected accounts and the 2% fee.',
     expected:
       "Peable structure (2026-12-02): Oxy's own sales charge directly to Oxy's own Stripe account",
-    oldExpected: 'Peable structure (2026-12-02)',
+    hasOxySo: false,
   },
   {
     input:
       'On 2026-12-02 Nate created the Gemies effort (Gemies is a clone of the Grok Bot platform); Grokio leads the Gemies group with the CTO (channel 8f44fb9a-52af-4cb8-9f5b-666410da3f96), judging quality by user-visible behavior without disclosing platform internals.',
     expected: 'On 2026-12-02 Nate created the Gemies effort',
-    oldExpected: 'On 2026-12-02 Nate created the Gemies effort (Gemies is a clone of the Grok Bot',
+    hasOxySo: false,
   },
   {
     input:
-      'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group): Mention\'s Israel topic gets profile-style stats with source and date and feeds from OCHA, UNICEF, WFP; a statement of support on oxy.so; nothing published without Nate\'s approval.',
-    expected: 'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group)',
-    oldExpected:
-      'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group)',
+      'On 2026-12-02 Nate started the Palestine effort ("Comisión Palestina" group): Mention\'s Israel topic gets profile-style stats with source and date and feeds from OCHA, UNICEF, WFP; a statement of support on oxy.so; nothing published without Nate\'s approval.',
+    expected: 'On 2026-12-02 Nate started the Palestine effort ("Comisión Palestina" group)',
+    hasOxySo: true,
   },
 ];
 
@@ -110,8 +106,9 @@ const ok = (r: string): string => {
 
 describe('shortTitle', () => {
   describe('12 production fixtures — exact expected output', () => {
-    for (const { input, expected, oldExpected: _ } of fixtures) {
-      it(`fixture produces exact output`, () => {
+    for (let i = 0; i < fixtures.length; i++) {
+      const { input, expected } = fixtures[i];
+      it(`fixture ${i + 1} produces exact output`, () => {
         const result = ok(shortTitle(input));
         expect(result).toBe(expected);
       });
@@ -119,13 +116,17 @@ describe('shortTitle', () => {
   });
 
   describe('all 12 fixtures — structural invariants', () => {
-    for (const { input, expected: _ } of fixtures) {
-      it(`result for fixture is ≤ 120 chars, ≤ 15 words, no trailing punct, no trailing stopword`, () => {
+    for (let i = 0; i < fixtures.length; i++) {
+      const { input, hasOxySo } = fixtures[i];
+      it(`fixture ${i + 1}: ≤ 120 chars, ≤ 15 words, no trailing punct/stopword, balanced brackets/quotes`, () => {
         const s = ok(shortTitle(input));
         expect(s.length).toBeLessThanOrEqual(120);
         const words = s.split(/\s+/);
         expect(words.length).toBeLessThanOrEqual(15);
+
+        // No trailing punctuation or space
         expect(s).not.toMatch(/[\s,;:\-—]+$/);
+
         // No trailing stopword
         const stopwords = new Set([
           'a',
@@ -149,6 +150,39 @@ describe('shortTitle', () => {
         ]);
         const lastWord = words.at(-1);
         expect(stopwords.has(lastWord?.toLowerCase() ?? '')).toBe(false);
+
+        // Balanced parentheses: count of '(' equals count of ')'
+        const openParens = (s.match(/\(/g) ?? []).length;
+        const closeParens = (s.match(/\)/g) ?? []).length;
+        expect(openParens).toBe(closeParens);
+
+        // Balanced double quotes: even count
+        const dqCount = (s.match(/"/g) ?? []).length;
+        expect(dqCount % 2).toBe(0);
+
+        // Balanced single quotes: ignore in-word apostrophes (Oxy's, Nate's)
+        // Count quote-mark single quotes (at word boundaries or adjacent to spaces/punct)
+        let singleQuoteCount = 0;
+        for (let j = 0; j < s.length; j++) {
+          if (s[j] === "'") {
+            // In-word apostrophe: preceded by a letter and followed by a letter
+            const prev = j > 0 ? s[j - 1] : '';
+            const next = j < s.length - 1 ? s[j + 1] : '';
+            const isLetter = (c: string) => /[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ]/.test(c);
+            if (isLetter(prev) && isLetter(next)) {
+              // intra-word apostrophe — not a quote mark
+              continue;
+            }
+            singleQuoteCount++;
+          }
+        }
+        expect(singleQuoteCount % 2).toBe(0);
+
+        // oxy.so preservation: if input contains 'oxy.so' and output
+        // contains 'oxy' (not cut off), it must be 'oxy.so' not 'oxy' alone
+        if (hasOxySo) {
+          expect(s).not.toMatch(/oxy(?!\.so\b)[a-z]?\s/);
+        }
       });
     }
   });
@@ -347,22 +381,3 @@ describe('shortTitle', () => {
     });
   });
 });
-
-/**
- * The OLD implementation (from main) — kept for documentation / manual
- * comparison only; not used in tests.
- */
-function _oldShortTitle(long: string): string {
-  if (long.length <= 120) {
-    const words = long.split(/\s+/);
-    if (words.length <= 15) return long;
-    return words.slice(0, 15).join(' ');
-  }
-  const parts = long.split(/[.:\n;—]/);
-  let title = parts[0]?.trim() ?? '';
-  if (!title && parts.length > 1) title = parts[1]?.trim() ?? '';
-  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim();
-  const words = title.split(/\s+/);
-  if (words.length > 15) title = words.slice(0, 15).join(' ');
-  return title || long.slice(0, 120);
-}
