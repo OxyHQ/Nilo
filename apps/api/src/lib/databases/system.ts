@@ -511,10 +511,84 @@ async function reconcileMemoryTitle(tx: PgHandle, record: DatabaseRecord): Promi
 }
 
 /**
+ * Append any MEMORY_KINDS options that are missing from a stored Kind select
+ * property.  Owners may have added their own kinds (or renamed existing ones);
+ * those are preserved in place and only the missing canonical kinds are
+ * appended at the end.  Idempotent: nothing changes if all kinds are present.
+ *
+ * Uses true compare-and-swap on the full propertiesSchema: if 0 rows update
+ * (a concurrent owner edit or reconcile won), we do nothing and the next
+ * ensureMemoryDatabase call retries.
+ */
+async function reconcileMemoryKinds(tx: PgHandle, record: DatabaseRecord): Promise<void> {
+  const kindProp = record.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.kind);
+  if (!kindProp || kindProp.type !== 'select') return;
+  const storedOptions = kindProp.config?.options ?? [];
+  const existingIds = new Set(storedOptions.map((o) => o.id));
+  const missing = MEMORY_KINDS.filter((o) => !existingIds.has(o.id));
+  if (missing.length === 0) return;
+
+  // Compute next schema: append missing kinds, keep everything else intact.
+  const next = JSON.parse(JSON.stringify(record.propertiesSchema)) as DatabaseSchema;
+  const nextKindProp = next.properties.find((p) => p.id === MEMORY_PROPERTY.kind)!;
+  nextKindProp.config = { ...nextKindProp.config, options: [...storedOptions, ...missing] };
+
+  // True compare-and-swap on the full propertiesSchema.  jsonb equality
+  // matches on key order and array order, so this detects any change.
+  // The `.returning()` array is empty when 0 rows match — that is the CAS miss:
+  // a concurrent owner edit or reconcile won. We do nothing; the next
+  // ensureMemoryDatabase call retries with the fresh schema.
+  const [cas] = await tx
+    .update(databases)
+    .set({ propertiesSchema: next })
+    .where(
+      and(
+        eq(databases.id, record.id),
+        sql`${databases.propertiesSchema} = ${JSON.stringify(record.propertiesSchema)}::jsonb`,
+      ),
+    )
+    .returning();
+
+  if (!cas) return;
+
+  // Refresh the local schema copy so the returned record is consistent.
+  const fresh = await findDatabaseById(tx, record.id);
+  if (fresh) {
+    record.propertiesSchema.properties = fresh.propertiesSchema.properties;
+  }
+}
+
+/**
  * The personal workspace's memory database, made on first use. Private to the
  * owner; it opens on a table, and agents reach it only through the memory
  * tools (`capabilities/memories.ts`).
  */
+/**
+ * Run both title and kind reconciles so the returned record always has the
+ * complete schema.  Uses true compare-and-swap: after reading the current
+ * schema, any update is gated on `properties_schema = <that exact jsonb>`,
+ * so a concurrent owner edit or another reconcile simply loses and the
+ * next ensureMemoryDatabase call retries.
+ */
+async function reconcileMemoryDatabases(tx: PgHandle, record: DatabaseRecord): Promise<void> {
+  // Title rename first (reads the schema from the record we already hold).
+  await reconcileMemoryTitle(tx, record);
+
+  // Read a fresh snapshot to use as the CAS baseline for the kinds step.
+  const fresh = await findDatabaseById(tx, record.id);
+  if (!fresh) throw new Error(`memories database ${record.id} vanished`);
+  record.propertiesSchema.properties = fresh.propertiesSchema.properties;
+
+  // Kinds reconciliation.
+  await reconcileMemoryKinds(tx, record);
+
+  // Refresh once at the end so the returned record is consistent.
+  const updated = await findDatabaseById(tx, record.id);
+  if (updated) {
+    record.propertiesSchema.properties = updated.propertiesSchema.properties;
+  }
+}
+
 export async function ensureMemoryDatabase(
   db: PgHandle,
   workspace: { id: string; ownerId: string },
@@ -524,7 +598,7 @@ export async function ensureMemoryDatabase(
     workspace,
     'memories',
     () => ({ name: 'Memories', icon: '🧠', schema: memorySchema(), views: addMemoriesView }),
-    reconcileMemoryTitle,
+    reconcileMemoryDatabases,
   );
 }
 
