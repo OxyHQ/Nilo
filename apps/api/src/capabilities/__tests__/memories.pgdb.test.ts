@@ -13,7 +13,8 @@ import {
   testScope,
 } from '../../db/__tests__/testDatabase.js';
 import { closeDb, getDb } from '../../db/client.js';
-import { databases } from '../../db/schema/databases.js';
+import { databases, type SelectOption } from '../../db/schema/databases.js';
+import { MEMORY_KINDS } from '../../lib/databases/system.js';
 import { pages } from '../../db/schema/pages.js';
 import { workspaces } from '../../db/schema/workspaces.js';
 import { ensurePersonalNotesHome } from '../../middleware/workspace.js';
@@ -413,13 +414,9 @@ describe('memory tools', () => {
       .from(databases)
       .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
     // Seed: keep only the 5 original options (remove 'decision').
-    const oldKinds = [
-      { id: 'preference', name: 'Preference', color: 'purple' },
-      { id: 'fact', name: 'Fact', color: 'blue' },
-      { id: 'episode', name: 'Episode', color: 'orange' },
-      { id: 'procedure', name: 'Procedure', color: 'green' },
-      { id: 'project', name: 'Project', color: 'yellow' },
-    ];
+    const oldKinds = MEMORY_KINDS.filter((o) => o.id !== 'decision').map(
+      (o) => ({ ...o }) satisfies SelectOption,
+    );
     const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
     kindProp.config = { ...kindProp.config, options: oldKinds };
     await db
@@ -465,12 +462,10 @@ describe('memory tools', () => {
       .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
     // Simulate: 5 original kinds + an owner-added 'idea'.
     const kinds = [
-      { id: 'preference', name: 'Preference', color: 'purple' },
-      { id: 'fact', name: 'Fact', color: 'blue' },
-      { id: 'episode', name: 'Episode', color: 'orange' },
-      { id: 'procedure', name: 'Procedure', color: 'green' },
-      { id: 'project', name: 'Project', color: 'yellow' },
-      { id: 'idea', name: 'Idea', color: 'default' },
+      ...MEMORY_KINDS.filter((o) => o.id !== 'decision').map(
+        (o) => ({ ...o }) satisfies SelectOption,
+      ),
+      { id: 'idea', name: 'Idea', color: 'default' } as SelectOption,
     ];
     const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
     kindProp.config = { ...kindProp.config, options: kinds };
@@ -508,14 +503,7 @@ describe('memory tools', () => {
       .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
 
     // Seed: all 6 canonical kinds already present.
-    const fullKinds = [
-      { id: 'preference', name: 'Preference', color: 'purple' },
-      { id: 'fact', name: 'Fact', color: 'blue' },
-      { id: 'episode', name: 'Episode', color: 'orange' },
-      { id: 'procedure', name: 'Procedure', color: 'green' },
-      { id: 'project', name: 'Project', color: 'yellow' },
-      { id: 'decision', name: 'Decision', color: 'red' },
-    ];
+    const fullKinds = MEMORY_KINDS.map((o) => ({ ...o }) satisfies SelectOption);
     const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
     kindProp.config = { ...kindProp.config, options: fullKinds };
     await db
@@ -552,14 +540,7 @@ describe('memory tools', () => {
       .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
 
     // Seed: all 6 canonical kinds present.
-    const fullKinds = [
-      { id: 'preference', name: 'Preference', color: 'purple' },
-      { id: 'fact', name: 'Fact', color: 'blue' },
-      { id: 'episode', name: 'Episode', color: 'orange' },
-      { id: 'procedure', name: 'Procedure', color: 'green' },
-      { id: 'project', name: 'Project', color: 'yellow' },
-      { id: 'decision', name: 'Decision', color: 'red' },
-    ];
+    const fullKinds = MEMORY_KINDS.map((o) => ({ ...o }) satisfies SelectOption);
     const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
     kindProp.config = { ...kindProp.config, options: fullKinds };
     await db

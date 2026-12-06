@@ -535,7 +535,10 @@ async function reconcileMemoryKinds(tx: PgHandle, record: DatabaseRecord): Promi
 
   // True compare-and-swap on the full propertiesSchema.  jsonb equality
   // matches on key order and array order, so this detects any change.
-  const result = await tx
+  // The `.returning()` array is empty when 0 rows match — that is the CAS miss:
+  // a concurrent owner edit or reconcile won. We do nothing; the next
+  // ensureMemoryDatabase call retries with the fresh schema.
+  const [cas] = await tx
     .update(databases)
     .set({ propertiesSchema: next })
     .where(
@@ -543,12 +546,10 @@ async function reconcileMemoryKinds(tx: PgHandle, record: DatabaseRecord): Promi
         eq(databases.id, record.id),
         sql`${databases.propertiesSchema} = ${JSON.stringify(record.propertiesSchema)}::jsonb`,
       ),
-    );
+    )
+    .returning();
 
-  // If 0 rows update (rowCount === 0), a concurrent edit happened.  Do
-  // nothing — the next ensureMemoryDatabase call retries and picks up the
-  // updated schema.
-  if (result.rowCount === 0) return;
+  if (!cas) return;
 
   // Refresh the local schema copy so the returned record is consistent.
   const fresh = await findDatabaseById(tx, record.id);
