@@ -6,6 +6,7 @@
  */
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { databaseViews } from '../../db/schema/databases.js';
 import { databases } from '../../db/schema/databases.js';
 import {
   seedWorkspace,
@@ -207,5 +208,53 @@ describe('reconcileMemoryTitle on existing memories database', () => {
         .where(eq(databases.id, memoriesId))
     )[0]?.updatedAt;
     expect(afterUpdateAt).toEqual(beforeUpdateAt);
+  });
+});
+
+/**
+ * pgdb test that the default Memories view hides only Fingerprint,
+ * confirming Detail is visible (hiddenProperties === ['memory_fingerprint']).
+ */
+describe('default Memories view hiddenProperties', () => {
+  let db: TestDatabase;
+  let workspaceId: string;
+  let memoriesId: string;
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    workspaceId = await seedWorkspace(db, 'view-hiddenprops');
+  });
+
+  afterAll(async () => {
+    await closeTestDb();
+  });
+
+  it('hides only Fingerprint, not Detail', async () => {
+    // Call ensureMemoryDatabase on a fresh workspace — it creates the
+    // database and its default view via addMemoriesView (system.ts:587).
+    const dbRecord = await ensureMemoryDatabase(db, { id: workspaceId, ownerId: 'u-view-test' });
+    memoriesId = dbRecord.id;
+
+    // Load views from the database_views table.
+    const views = await db
+      .select({
+        id: databaseViews.id,
+        name: databaseViews.name,
+        type: databaseViews.type,
+        isDefault: databaseViews.isDefault,
+        hiddenProperties: databaseViews.hiddenProperties,
+      })
+      .from(databaseViews)
+      .where(eq(databaseViews.databaseId, memoriesId));
+
+    // Find the default view.
+    const defaultView = views.find((v) => v.isDefault);
+    expect(defaultView).toBeDefined();
+    expect(defaultView?.name).toBe('Memories');
+    expect(defaultView?.type).toBe('table');
+
+    // hiddenProperties should be exactly ['memory_fingerprint'].
+    // Detail is NOT in the list, so it is visible.
+    expect(defaultView?.hiddenProperties).toEqual(['memory_fingerprint']);
   });
 });
