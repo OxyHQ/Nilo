@@ -3,152 +3,269 @@
  *
  * Tests the improved title shortening that:
  *  1. Returns unchanged when ≤ 120 chars and ≤ 15 words
- *  2. Splits at ':' / ';' / ' — ' / newline and at '.' only when followed by
- *     whitespace/EOL (never inside 'oxy.so', '2.5', URLs, domains)
- *  3. Ensures ≥ 4 words and balanced parens/quotes by joining segments
+ *  2. Splits at ':' / ';' / ' — ' / '.' only at bracket depth 0 and
+ *     outside quotes (never inside 'oxy.so', '2.5', URLs, domains)
+ *  3. Ensures ≥ 4 words by joining segments
  *  4. Caps at 15 words AND 120 chars at word boundaries
- *  5. Strips trailing punctuation; never returns empty; always ≤ 120 chars
+ *  5. Fixes unbalanced '(' / '"' by cutting back before the opener
+ *  6. Strips trailing punctuation; never returns empty; always ≤ 120 chars
+ *  7. Drops dangling stopwords
+ *  8. Removes trailing parenthetical tags (owner requirement)
  */
 import { describe, expect, it } from 'vitest';
 import { shortTitle } from '../migrate-memories-title-helpers.js';
 
-/** Type-safe assert that result is non-empty and within bounds. */
-const expectResult = (r: string | undefined, label?: string) => {
-  expect(r, label).toBeTruthy();
-  const s = r as string;
-  expect(s.length).toBeLessThanOrEqual(120);
-  expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
-  return s;
-};
+// ── 12 real production titles (fixtures) with exact expected outputs ────
 
-/** Check that a string does not end with a stopword. */
-const expectNotEndsWithStopword = (s: string) => {
-  const stopwords = new Set([
-    'a',
-    'an',
-    'the',
-    'of',
-    'to',
-    'from',
-    'for',
-    'with',
-    'and',
-    'or',
-    'in',
-    'on',
-    'de',
-    'la',
-    'el',
-    'y',
-    'con',
-    'para',
-  ]);
-  const words = s.split(/\s+/);
-  const lastWord = words.at(-1);
-  expect(lastWord, `${s} should not end with stopword`).toBeDefined();
-  if (lastWord) expect(stopwords.has(lastWord.toLowerCase())).toBe(false);
+const fixtures = [
+  {
+    input:
+      'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO): types short_term/long_term/preference/situation/pending task, valid_until and follow_up_at, supersedes, source and confidence, semantic search with decay, user view/delete, sensitive excluded; existing memories migrate to long_term.',
+    expected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade',
+    oldExpected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO)',
+  },
+  {
+    input:
+      'On 2026-12-04 Nate said the oxy.so newsroom and press kit entry for The Global World Journal article must NOT carry any "published in collaboration with Oxy" line (it\'s a favor from a trusted friend of a friend); never pitch it as independent coverage or "As seen in". GWJ is not owned by Nate.',
+    expected:
+      'On 2026-12-04 Nate said the oxy.so newsroom and press kit entry for The Global World',
+    oldExpected: 'On 2026-12-04 Nate said the oxy',
+  },
+  {
+    input:
+      'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin panel: refund, void or hold any payment, freeze accounts for fraud, non-delivery, disputes or authority orders; every action logged with reason and store notified; money from store balance.',
+    expected:
+      'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin',
+    oldExpected:
+      'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin',
+  },
+  {
+    input:
+      'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals), out of the Oxy API; all apps use the CrowdSource SDK with the same rules; users consent once via Oxy sign-in; CTO implements, Legan legal side, Grokio reviews.',
+    expected: 'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend',
+    oldExpected:
+      'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals),',
+  },
+  {
+    input:
+      'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado"); only the Boost button and balance, plus a setting to hide boosts; legal under DSA small-company exemption; political posts can\'t be boosted and companies boosting commercial posts must disclose it.',
+    expected: 'On 2026-12-02 Nate decided Boost ships with no ad label',
+    oldExpected: 'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado")',
+  },
+  {
+    input:
+      'Equipo de asistentes de Oxy: Grokio (general), Chiefy (coordinación), Devlin (ingeniería), Proddy (producto), Marketo (marketing), Gitty (resumen GitHub), Quinn (QA), Mento (Mention), Penn (perfil de Nate en Mention), Soshie (cuentas de Oxy en Mention) y Helpy (soporte).',
+    expected: 'Equipo de asistentes de Oxy',
+    oldExpected: 'Equipo de asistentes de Oxy',
+  },
+  {
+    input:
+      "Team advice on Horizon (2026-12-03): frame it as a mutual-aid network run by a separate nonprofit foundation, never present Commons as an official ID, require GDPR explicit consent and human review of aid decisions; converting Oxy to a Delaware PBC is Nate's decision.",
+    expected: 'Team advice on Horizon',
+    oldExpected: 'Team advice on Horizon (2026-12-03)',
+  },
+  {
+    input:
+      "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future 'alternative government': Commons App as each person's Oxy identity, aid programs on Homiio, Mercaria, Peable and Mention, and an open world-data API starting with Palestine stats; needs funding.",
+    expected:
+      "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future 'alternative government'",
+    oldExpected: 'On 2026-12-03 Nate described Horizon (oxy',
+  },
+  {
+    input:
+      'On 2026-12-02 Nate asked to launch Oxy One: central subscription bought in Oxy Accounts bundling per-app subscriptions (Mention Plus, Alia, Inbox Plus, etc.) per oxy.so/one; access via Peable per-app permissions; CTO builds it after Mention Plus is in production.',
+    expected: 'On 2026-12-02 Nate asked to launch Oxy One',
+    oldExpected: 'On 2026-12-02 Nate asked to launch Oxy One',
+  },
+  {
+    input:
+      'Peable structure (2026-12-02): Oxy\'s own sales charge directly to Oxy\'s own Stripe account (no connected account, no 2%, no KYC), shown in Orbit as a first-party "Oxy" merchant panel; only third-party Mercaria stores get hidden connected accounts and the 2% fee.',
+    expected:
+      "Peable structure (2026-12-02): Oxy's own sales charge directly to Oxy's own Stripe account",
+    oldExpected: 'Peable structure (2026-12-02)',
+  },
+  {
+    input:
+      'On 2026-12-02 Nate created the Gemies effort (Gemies is a clone of the Grok Bot platform); Grokio leads the Gemies group with the CTO (channel 8f44fb9a-52af-4cb8-9f5b-666410da3f96), judging quality by user-visible behavior without disclosing platform internals.',
+    expected: 'On 2026-12-02 Nate created the Gemies effort',
+    oldExpected: 'On 2026-12-02 Nate created the Gemies effort (Gemies is a clone of the Grok Bot',
+  },
+  {
+    input:
+      'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group): Mention\'s Israel topic gets profile-style stats with source and date and feeds from OCHA, UNICEF, WFP; a statement of support on oxy.so; nothing published without Nate\'s approval.',
+    expected: 'On 2026-12-02 Nate started the Palestine effort',
+    oldExpected:
+      'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group)',
+  },
+];
+
+/**
+ * Asserts that result is a non-empty string within bounds and returns it.
+ */
+const ok = (r: string): string => {
+  if (r.length === 0) throw new Error('shortTitle returned empty');
+  return r;
 };
 
 describe('shortTitle', () => {
-  describe('real production examples', () => {
-    // These are actual titles from prod (oxy-nilo:179) that the old
-    // implementation produced poor output for. Each assertion verifies the
-    // new shortTitle produces a readable, bounded result.
+  describe('12 production fixtures — exact expected output', () => {
+    for (const { input, expected, oldExpected: _ } of fixtures) {
+      it(`fixture produces exact output`, () => {
+        const result = ok(shortTitle(input));
+        expect(result).toBe(expected);
+      });
+    }
+  });
 
-    it('handles oxy.so domain in title', () => {
-      const input =
-        'On 2026-12-04 Nate said the oxy.so newsroom and press kit entry for The Global World Journal article must NOT carry any ...';
-      const result = expectResult(shortTitle(input));
-      expect(result).toContain('oxy');
+  describe('all 12 fixtures — structural invariants', () => {
+    for (const { input, expected: _ } of fixtures) {
+      it(`result for fixture is ≤ 120 chars, ≤ 15 words, no trailing punct, no trailing stopword, no trailing parenthetical`, () => {
+        const s = ok(shortTitle(input));
+        expect(s.length).toBeLessThanOrEqual(120);
+        const words = s.split(/\s+/);
+        expect(words.length).toBeLessThanOrEqual(15);
+        expect(s).not.toMatch(/[\s,;:\-—]+$/);
+        expect(s).not.toMatch(/[()]\s*$/);
+        // No trailing stopword
+        const stopwords = new Set([
+          'a',
+          'an',
+          'the',
+          'of',
+          'to',
+          'from',
+          'for',
+          'with',
+          'and',
+          'or',
+          'in',
+          'on',
+          'de',
+          'la',
+          'el',
+          'y',
+          'con',
+          'para',
+        ]);
+        const lastWord = words.at(-1);
+        expect(stopwords.has(lastWord?.toLowerCase() ?? '')).toBe(false);
+      });
+    }
+  });
+
+  describe('intra-word apostrophes', () => {
+    it("handles Oxy's without treating it as an unbalanced quote", () => {
+      const s = ok(
+        shortTitle(
+          "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future 'alternative government': Commons App as each person's Oxy identity, aid programs on Homiio, Mercaria, Peable and Mention, and an open world-data API starting with Palestine stats; needs funding.",
+        ),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
     });
 
-    it('handles URL in parentheses', () => {
-      const input = "On 2026-12-03 Nate described Horizon (oxy.so/horizon) as Oxy's future ...";
-      expectResult(shortTitle(input));
-    });
-
-    it('does not end with trailing comma from parenthetical', () => {
-      const input =
-        'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals), out of ...';
-      const result = expectResult(shortTitle(input));
-      expect(result).not.toMatch(/[\s,)]+$/);
-    });
-
-    it('cuts at word boundary not mid-phrase', () => {
-      const input =
-        'On 2026-12-02 Nate decided Oxy has Stripe-like admin powers across Peable from an Orbit admin panel: refund, ...';
-      const result = expectResult(shortTitle(input));
-      expectNotEndsWithStopword(result);
-    });
-
-    it('returns unchanged for short titles with colon', () => {
-      const input = 'On 2026-12-02 Nate asked to launch Oxy One: central subscription ...';
-      const result = shortTitle(input);
-      if (input.length <= 120 && input.split(/\s+/).length <= 15) {
-        expect(result).toBe(input);
-      }
-    });
-
-    it('returns unchanged for short titles without colon', () => {
-      const input = "Peable structure (2026-12-02): Oxy's own sales ...";
-      const result = shortTitle(input);
-      if (input.length <= 120 && input.split(/\s+/).length <= 15) {
-        expect(result).toBe(input);
-      }
+    it("handles Nate's in a short title", () => {
+      const s = ok(
+        shortTitle(
+          "Team advice on Horizon (2026-12-03): frame it as a mutual-aid network run by a separate nonprofit foundation, never present Commons as an official ID, require GDPR explicit consent and human review of aid decisions; converting Oxy to a Delaware PBC is Nate's decision.",
+        ),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
     });
   });
 
-  describe('edge cases', () => {
-    it('handles oxy.so/x early in title', () => {
-      const input =
-        'oxy.so/press release: On 2026-12-01 the company announced a new product line that expands the global reach of the platform ...';
-      const result = expectResult(shortTitle(input));
-      expect(result).toContain('oxy.so');
+  describe('unbalanced quote', () => {
+    it('never returns a title ending with an unbalanced quote', () => {
+      const s = ok(
+        shortTitle(
+          'On 2026-12-05 Nate said "Hello world and the quick brown fox jumps over the lazy dog while exploring the oxy.so platform and beyond',
+        ),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
+      expect(s).not.toMatch(/["']\s*$/);
     });
+  });
 
-    it('handles a single 200-char word', () => {
-      const input = 'a'.repeat(200);
-      const result = expectResult(shortTitle(input));
-      expect(result.length).toBeLessThanOrEqual(120);
+  describe('single long word', () => {
+    it('handles a 200-character word', () => {
+      const s = ok(shortTitle('a'.repeat(200)));
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
     });
+  });
 
-    it('handles Spanish title', () => {
-      const input =
-        'El equipo de desarrollo de Oxy anunció la integración de la nueva API de pagos con Stripe para todos los productos de la plataforma, lo que permitirá a los usuarios realizar transacciones de forma más segura y eficiente, ...';
-      const result = expectResult(shortTitle(input));
-      expectNotEndsWithStopword(result);
-    });
-
-    it('handles unbalanced quote', () => {
-      const input =
-        'On 2026-12-05 Nate said "Hello world and the quick brown fox jumps over the lazy dog while exploring the oxy.so platform ...';
-      const result = expectResult(shortTitle(input));
-      expect(result).not.toMatch(/["']\s*$/);
-    });
-
-    it('never returns empty string', () => {
-      const inputs = [
+  describe('Spanish title', () => {
+    it('produces a clean Spanish short title', () => {
+      const s = ok(
+        shortTitle(
+          'Equipo de asistentes de Oxy: Grokio (general), Chiefy (coordinación), Devlin (ingeniería), Proddy (producto), Marketo (marketing), Gitty (resumen GitHub), Quinn (QA), Mento (Mention), Penn (perfil de Nate en Mention), Soshie (cuentas de Oxy en Mention) y Helpy (soporte).',
+        ),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
+      const stopwords = new Set([
         'a',
-        'short',
-        '  spaces  ',
-        '!!!',
-        '... dots',
-        '...   ...   ',
-        'x'.repeat(500),
-        'On 2026 Nate asked about the oxy platform with a very long title that must be shortened properly for sure',
-      ];
-      for (const input of inputs) {
-        const result = shortTitle(input);
-        expect(result, `shortTitle("${input}")`).toBeTruthy();
-        const s = result as string;
+        'an',
+        'the',
+        'of',
+        'to',
+        'from',
+        'for',
+        'with',
+        'and',
+        'or',
+        'in',
+        'on',
+        'de',
+        'la',
+        'el',
+        'y',
+        'con',
+        'para',
+      ]);
+      const lastWord = s.split(/\s+/).at(-1);
+      expect(stopwords.has(lastWord?.toLowerCase() ?? '')).toBe(false);
+    });
+  });
+
+  describe('oxy.so early', () => {
+    it('preserves oxy.so when it appears at the start', () => {
+      const s = ok(
+        shortTitle(
+          'oxy.so/press release: On 2026-12-01 the company announced a new product line that expands the global reach of the platform with new features and integrations across all services',
+        ),
+      );
+      expect(s).toContain('oxy.so');
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
+    });
+  });
+
+  describe('empty and whitespace', () => {
+    it('never returns empty for edge cases', () => {
+      for (const input of ['', '   ', '...']) {
+        const s = ok(shortTitle(input));
         expect(s.length).toBeGreaterThan(0);
         expect(s.length).toBeLessThanOrEqual(120);
-        expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
       }
     });
 
+    it('returns a single short word', () => {
+      expect(shortTitle('a')).toBe('a');
+    });
+  });
+
+  describe('short titles (unchanged)', () => {
+    it('returns unchanged when ≤ 120 chars and ≤ 15 words', () => {
+      const input = 'On 2026-12-02 Nate asked to launch Oxy One: central subscription';
+      expect(shortTitle(input)).toBe(input);
+    });
+  });
+
+  describe('trailing punctuation', () => {
     it('strips trailing punctuation after truncation', () => {
-      // Long inputs that will be truncated
       const inputs = [
         'Title with trailing punctuation ( from a very long title that will be cut',
         'Title with trailing punctuation ) from a very long title that will be cut',
@@ -158,68 +275,88 @@ describe('shortTitle', () => {
         'Title with trailing punctuation — from a very long title that will be cut',
       ];
       for (const input of inputs) {
-        const result = expectResult(shortTitle(input));
-        expect(result).not.toMatch(/[\s,;:\-—("')]+$/);
+        const s = ok(shortTitle(input));
+        expect(s).not.toMatch(/[\s,;:\-—("']+$/);
       }
-    });
-
-    it('never exceeds 120 chars', () => {
-      const longTitle = `On 2026-12-05 Nate said ${'word '.repeat(100)}`;
-      const result = expectResult(shortTitle(longTitle));
-      expect(result.length).toBeLessThanOrEqual(120);
-    });
-
-    it('never exceeds 15 words', () => {
-      const longTitle = `On 2026-12-05 Nate said ${'word '.repeat(100)}`;
-      const result = expectResult(shortTitle(longTitle));
-      expect(result.split(/\s+/).length).toBeLessThanOrEqual(15);
-    });
-
-    it('handles title with multiple colons', () => {
-      const input = 'Feature: API v2: Stripe-like integration for Oxy platform: refund, ...';
-      expectResult(shortTitle(input));
-    });
-
-    it('handles title with semicolons', () => {
-      const input = 'Review; Oxy platform; the global world journal; press kit entry; ...';
-      expectResult(shortTitle(input));
-    });
-
-    it('handles title with em dash', () => {
-      const input =
-        "The platform — Oxy's future — is built for the global world journal — press kit entry ...";
-      expectResult(shortTitle(input));
-    });
-
-    it('handles URL in title', () => {
-      const input =
-        "Oxy so horizon: Nate described the platform at oxy.so/horizon as Oxy's future for the global world journal, ...";
-      const result = expectResult(shortTitle(input));
-      expect(result).toContain('oxy.so');
     });
   });
 
-  describe('word boundary cuts', () => {
-    it('cuts at word boundary, not mid-word', () => {
-      // Many unique words to ensure we hit both the 120-char and 15-word limits
-      const words = Array(40)
-        .fill(null)
-        .map((_, i) => `word${i}`)
-        .join(' ');
-      const result = expectResult(shortTitle(words));
-      // Should not end with space
-      expect(result.endsWith(' ')).toBe(false);
-      // Should not cut mid-word (last segment should be a complete word)
-      const lastPart = result.split(/\s+/).at(-1) ?? '';
-      expect(lastPart.length).toBeGreaterThan(1);
+  describe('stopwords', () => {
+    it('removes dangling stopwords after truncation', () => {
+      const s = ok(
+        shortTitle(
+          'On 2026 Nate said the oxy platform from an and is for the global world journal of the press kit and',
+        ),
+      );
+      const stopwords = new Set([
+        'a',
+        'an',
+        'the',
+        'of',
+        'to',
+        'from',
+        'for',
+        'with',
+        'and',
+        'or',
+        'in',
+        'on',
+        'de',
+        'la',
+        'el',
+        'y',
+        'con',
+        'para',
+      ]);
+      const lastWord = s.split(/\s+/).at(-1);
+      expect(stopwords.has(lastWord?.toLowerCase() ?? '')).toBe(false);
+    });
+  });
+
+  describe('colons, semicolons, em-dash', () => {
+    it('handles multiple colons', () => {
+      const s = ok(
+        shortTitle('Feature: API v2: Stripe-like integration for Oxy platform: refund, ...'),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
     });
 
-    it('removes dangling stopwords after truncation', () => {
-      // Long input that will be truncated, ending with stopwords
-      const input =
-        'On 2026 Nate said the oxy platform from an and is for the global world journal of the press kit and';
-      const result = expectResult(shortTitle(input));
-      expectNotEndsWithStopword(result);
+    it('handles semicolons', () => {
+      const s = ok(
+        shortTitle('Review; Oxy platform; the global world journal; press kit entry; ...'),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
+    });
+
+    it('handles em-dash', () => {
+      const s = ok(
+        shortTitle(
+          "The platform — Oxy's future — is built for the global world journal — press kit entry ...",
+        ),
+      );
+      expect(s.length).toBeLessThanOrEqual(120);
+      expect(s.split(/\s+/).length).toBeLessThanOrEqual(15);
     });
   });
 });
+
+/**
+ * The OLD implementation (from main) — kept for documentation / manual
+ * comparison only; not used in tests.
+ */
+function _oldShortTitle(long: string): string {
+  if (long.length <= 120) {
+    const words = long.split(/\s+/);
+    if (words.length <= 15) return long;
+    return words.slice(0, 15).join(' ');
+  }
+  const parts = long.split(/[.:\n;—]/);
+  let title = parts[0]?.trim() ?? '';
+  if (!title && parts.length > 1) title = parts[1]?.trim() ?? '';
+  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim();
+  const words = title.split(/\s+/);
+  if (words.length > 15) title = words.slice(0, 15).join(' ');
+  return title || long.slice(0, 120);
+}

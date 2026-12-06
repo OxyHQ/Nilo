@@ -89,27 +89,30 @@ export function fold(text: string): string {
  *
  * Strategy:
  *  1. If long ≤ 120 chars and ≤ 15 words → return unchanged.
- *  2. Split into sentence-ish segments at ':' / ';' / ' — ' / newline.
- *     Split at '.' ONLY when followed by whitespace or end-of-string
- *     (never inside 'oxy.so', '2.5', URLs, domains). Take the first segment.
- *  3. If the first segment has < 4 words, or has unbalanced parens/quotes,
- *     append subsequent segments until ≥ 4 words and balanced (or fallback).
+ *  2. Split into segments at ':' / ';' / ' — ' / '.' (only when followed by
+ *     whitespace or EOL) — ONLY at bracket depth 0 and outside quotes.
+ *     Apostrophes within words (Oxy's, Nate's) do not count as quotes.
+ *  3. Ensure ≥ 4 words by joining subsequent segments if the first is too short.
  *  4. Cap at 15 words AND 120 chars, cutting at a word boundary.
- *     If the cut leaves unbalanced '(' or quote → cut back before it.
- *     If it ends in a dangling stopword → drop it.
- *  5. Strip trailing punctuation (, ; : - — ( " ') and surrounding whitespace.
- *     Result is never empty; falls back to first 120 chars at a word boundary.
- *     Result is always ≤ 120 chars.
+ *  5. Fix unbalanced '(' / '"' (and '' when used as quote) by cutting back
+ *     before the unclosed opener (at a word boundary). If that leaves < 4
+ *     words, try the balanced prefix up to the matching closer instead.
+ *  6. Strip trailing punctuation (, ; : - — and surrounding whitespace).
+ *     Never strips a ')' that closes a balanced pair.
+ *  7. Drop dangling stopwords (a, an, the, of, to, from, for, with, and,
+ *     or, in, on, de, la, el, y, con, para).
+ *  8. Result: non-empty, ≤ 120 chars, ≤ 15 words, balanced (), "" and ''
+ *     (quotes only, not intra-word apostrophes).
  */
 export function shortTitle(long: string): string {
   // Step 1: trivial case
+  if (long.length === 0) return 'Untitled';
   if (long.length <= 120) {
     const words = long.split(/\s+/);
     if (words.length <= 15) return long;
   }
 
-  // Step 2: split into segments at ':' / ';' / ' — ' / newline /
-  // and at '.' only when followed by whitespace or end-of-string
+  // Step 2: split at sentence boundaries at bracket depth 0
   const segments = splitAtSentenceBoundary(long);
   if (segments.length === 0) return fallback(long);
 
@@ -117,91 +120,180 @@ export function shortTitle(long: string): string {
   if (!title && segments.length > 1) title = segments[1]?.trim() ?? '';
   if (!title) return fallback(long);
 
-  // Step 3: ensure ≥ 4 words and balanced parens/quotes
-  title = ensureMinimum(title, segments.slice(1));
+  // Step 3: ensure ≥ 4 words
+  title = ensureMinimumWords(title, segments.slice(1));
   if (!title) return fallback(long);
 
   // Step 4: cap at 15 words AND 120 chars
   title = capAtWords(title, 15);
   title = capAtChars(title, 120);
 
-  // Step 5: strip trailing punctuation and stopwords
+  // Step 5: fix unbalanced parens and quotes by cutting back
+  title = fixUnbalanced(title);
+
+  // Step 6: strip trailing punctuation
   title = stripTrailingPunctuation(title);
+
+  // Step 7: drop dangling stopwords
   title = dropDanglingStopword(title);
 
-  // Final safety: ensure non-empty and ≤ 120 chars
+  // Step 8: remove trailing parenthetical (owner requirement — no title
+  // ends with a parenthetical tag like "(CTO)").  If the title ends with
+  // ')' that closes a balanced paren group, remove the whole group and
+  // re-strip, provided ≥ 4 words remain.
+  title = stripTrailingParenthetical(title);
+
+  // Final safety
   if (!title) return fallback(long);
   if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim() || fallback(long);
   return title;
 }
 
 /**
+ * Returns true when the `'` character at position `i` is a quote mark,
+ * not an intra-word apostrophe.  A quote is preceded by a non-alphanumeric
+ * character (or string start) OR followed by one (or string end); an
+ * apostrophe sandwiched between alphanumerics (like "Oxy's" or "can't") is
+ * not a quote.
+ */
+function isQuoteMark(s: string, i: number): boolean {
+  const prev = i > 0 ? s[i - 1] : ' ';
+  const next = i < s.length - 1 ? s[i + 1] : ' ';
+  const prevIsPunct = !/[a-zA-Z0-9]/.test(prev);
+  const nextIsPunct = !/[a-zA-Z0-9]/.test(next);
+  return prevIsPunct || nextIsPunct;
+}
+
+/**
  * Split a string into segments at sentence boundaries:
- *  ':' / ';' / ' — ' / newline / '.' (only when followed by whitespace or EOL
- *  and NOT followed by more alphanumerics — i.e. not inside a URL or domain).
- *  The '.' must not be part of 'oxy.so', '2.5', etc.
+ *  ':' / ';' / ' — ' / '.' (only when followed by whitespace or EOL)
+ *  — ONLY at bracket depth 0 and outside quotes.
+ *  'oxy.so' / URLs are never split because the dot is followed by an
+ *  alphanumeric, not whitespace.
  */
 function splitAtSentenceBoundary(s: string): string[] {
   const parts: string[] = [];
   let cursor = 0;
+
   while (cursor < s.length) {
-    let best = -1;
+    let bestIdx = -1;
+    let delimLen = 1;
 
-    // Check for ':' or ';'
-    const colonIdx = s.indexOf(':', cursor);
-    const semiIdx = s.indexOf(';', cursor);
-    const emDashIdx = s.indexOf(' — ', cursor);
-
-    if (colonIdx !== -1) best = colonIdx;
-    if (semiIdx !== -1 && (best === -1 || semiIdx < best)) best = semiIdx;
-    if (emDashIdx !== -1 && (best === -1 || emDashIdx < best)) best = emDashIdx;
-
-    // Check for '.' followed by whitespace or EOL only when NOT inside
-    // a domain/URL (i.e. the char after '.' must not be alphanumeric).
-    let dotIdx = s.indexOf('.', cursor);
-    while (dotIdx !== -1 && best === -1) {
-      const nextChar = s[dotIdx + 1];
-      // Only split on '.' if followed by whitespace/EOL
-      if (nextChar == null || nextChar === ' ' || nextChar === '\n' || nextChar === '\t') {
-        best = dotIdx;
-        break;
+    // ':' candidates at bracket/quote depth 0
+    {
+      let idx = s.indexOf(':', cursor);
+      while (idx !== -1) {
+        if (depthAt(s, cursor, idx)) {
+          if (bestIdx === -1 || idx < bestIdx) {
+            bestIdx = idx;
+            delimLen = 1;
+          }
+          break;
+        }
+        idx = s.indexOf(':', idx + 1);
       }
-      dotIdx = s.indexOf('.', dotIdx + 1);
     }
 
-    if (best === -1) {
+    // ';' candidates at depth 0
+    {
+      let idx = s.indexOf(';', cursor);
+      while (idx !== -1) {
+        if (depthAt(s, cursor, idx)) {
+          if (bestIdx === -1 || idx < bestIdx) {
+            bestIdx = idx;
+            delimLen = 1;
+          }
+          break;
+        }
+        idx = s.indexOf(';', idx + 1);
+      }
+    }
+
+    // ' — ' candidates at depth 0
+    {
+      let idx = s.indexOf(' — ', cursor);
+      while (idx !== -1) {
+        if (depthAt(s, cursor, idx)) {
+          if (bestIdx === -1 || idx < bestIdx) {
+            bestIdx = idx;
+            delimLen = 3;
+          }
+          break;
+        }
+        idx = s.indexOf(' — ', idx + 1);
+      }
+    }
+
+    // '.' candidates followed by whitespace/EOL at depth 0
+    {
+      let idx = s.indexOf('.', cursor);
+      while (idx !== -1) {
+        const next = s[idx + 1];
+        if (next == null || next === ' ' || next === '\n' || next === '\t') {
+          if (depthAt(s, cursor, idx)) {
+            if (bestIdx === -1 || idx < bestIdx) {
+              bestIdx = idx;
+              delimLen = 1;
+            }
+            break;
+          }
+        }
+        idx = s.indexOf('.', idx + 1);
+      }
+    }
+
+    if (bestIdx === -1) {
       const remaining = s.slice(cursor).trim();
       if (remaining) parts.push(remaining);
       break;
     }
 
-    const segment = s.slice(cursor, best + 1).trim();
+    const actualEnd = bestIdx + delimLen;
+    const segment = s.slice(cursor, actualEnd).trimEnd();
     if (segment) parts.push(segment);
-    cursor = best + 1;
+    cursor = actualEnd;
   }
+
   return parts;
 }
 
 /**
- * Ensure the title has ≥ 4 words and balanced parentheses/quotes.
- * Appends subsequent segments if needed. Falls back to full text if impossible.
+ * Check if position `atIdx` is at bracket depth 0 and outside all quotes,
+ * scanning from `cursor` to `atIdx` (exclusive).
+ *
+ * Tracks: `(` / `)` / `"` / `'` (quote only when `isQuoteMark` is true).
  */
-function ensureMinimum(title: string, rest: string[]): string {
-  const words = title.split(/\s+/).filter((w) => w.length > 0);
-  if (words.length >= 4 && isBalanced(title)) return title;
+function depthAt(s: string, cursor: number, atIdx: number): boolean {
+  let paren = 0;
+  let dq = 0;
+  let sq = 0;
 
-  // Try joining more segments
+  for (let i = cursor; i < atIdx && i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') paren++;
+    else if (ch === ')') {
+      if (paren > 0) paren--;
+    } else if (ch === '"') dq++;
+    else if (ch === "'") {
+      if (isQuoteMark(s, i)) sq++;
+    }
+  }
+
+  return paren === 0 && dq % 2 === 0 && sq % 2 === 0;
+}
+
+/**
+ * Ensure the title has ≥ 4 words by joining subsequent segments.
+ * Balance is handled after capping, not here.
+ */
+function ensureMinimumWords(title: string, rest: string[]): string {
+  const words = title.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length >= 4) return title;
+
   let result = title;
   for (const seg of rest) {
     const joined = `${result} ${seg}`;
-    const joinedWords = joined.split(/\s+/).filter((w) => w.length > 0);
-    if (joinedWords.length >= 4 && isBalanced(joined)) {
-      result = joined;
-      break;
-    }
-    // Even if unbalanced, if we've accumulated enough words, keep it
-    // rather than falling back to a truncated version.
-    if (joinedWords.length >= 4) {
+    if (joined.split(/\s+/).filter((w) => w.length > 0).length >= 4) {
       result = joined;
       break;
     }
@@ -209,27 +301,6 @@ function ensureMinimum(title: string, rest: string[]): string {
   }
 
   return result;
-}
-
-/**
- * Check if parentheses and quotes are balanced in the string.
- * Tracks: ( / ) / " / ' / `
- */
-function isBalanced(s: string): boolean {
-  let depth = 0;
-  let singleQuote = 0;
-  let doubleQuote = 0;
-  let backtick = 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    else if (ch === "'") singleQuote++;
-    else if (ch === '"') doubleQuote++;
-    else if (ch === '`') backtick++;
-    if (depth < 0) return false;
-  }
-  return depth === 0 && singleQuote % 2 === 0 && doubleQuote % 2 === 0 && backtick % 2 === 0;
 }
 
 /**
@@ -246,19 +317,174 @@ function capAtWords(title: string, maxWords: number): string {
  */
 function capAtChars(title: string, maxChars: number): string {
   if (title.length <= maxChars) return title;
-  // Find the last space at or before maxChars
   const truncated = title.slice(0, maxChars);
   const lastSpace = truncated.lastIndexOf(' ');
   if (lastSpace > 0) return truncated.slice(0, lastSpace);
-  // No space found — hard cut
   return truncated.replace(/\S+$/, '').trim() || truncated;
 }
 
 /**
- * Strip trailing punctuation: , ; : - — ( " ' and surrounding whitespace.
+ * Fix unbalanced parentheses and double-quotes by cutting back before the
+ * unclosed opener (at a word boundary).  Single-quotes at word boundaries
+ * (not intra-word apostrophes) are also balanced.
+ *
+ * If cutting back would leave < 4 words, try the balanced prefix up to the
+ * matching closer instead (if it fits within 120 chars / 15 words).
+ */
+function fixUnbalanced(title: string): string {
+  const unclosed = findUnclosedOpeners(title);
+  if (unclosed.length === 0) return title;
+
+  // Find the earliest unclosed opener
+  const earliest = Math.min(...unclosed.map((o) => o.index));
+
+  // Try cutting back to before the opener at a word boundary
+  const spaceBefore = title.lastIndexOf(' ', earliest);
+  if (spaceBefore > 0) {
+    const cutBack = title.slice(0, spaceBefore);
+    const words = cutBack.split(/\s+/).filter((w) => w.length > 0);
+
+    if (words.length >= 4) return cutBack;
+
+    // < 4 words: try the balanced prefix up to the matching closer
+    for (const op of unclosed) {
+      if (op.index !== earliest) continue;
+      const closerIdx = findCloser(title, op.type, op.index);
+      if (closerIdx !== -1) {
+        const prefix = title.slice(0, closerIdx + 1);
+        const pw = prefix.split(/\s+/).filter((w) => w.length > 0);
+        if (pw.length >= 4 && prefix.length <= 120 && pw.length <= 15) {
+          if (isBalanced(prefix)) return prefix;
+        }
+      }
+    }
+  }
+
+  // Hard fallback
+  return title.slice(0, earliest).replace(/\S+$/, '').trim() || title;
+}
+
+/**
+ * Find all unclosed openers in the string.
+ * Tracks `(` / `"` / `'` (quote only at word boundary).
+ */
+function findUnclosedOpeners(s: string): Array<{ type: '(' | '"' | "'"; index: number }> {
+  const stack: Array<{ type: '(' | '"' | "'"; index: number }> = [];
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') {
+      stack.push({ type: '(', index: i });
+    } else if (ch === ')') {
+      const pos = lastOfType(stack, '(');
+      if (pos !== -1) stack.splice(pos, 1);
+    } else if (ch === '"') {
+      const pos = lastOfType(stack, '"');
+      if (pos !== -1) stack.splice(pos, 1);
+      else stack.push({ type: '"', index: i });
+    } else if (ch === "'") {
+      if (isQuoteMark(s, i)) {
+        const pos = lastOfType(stack, "'");
+        if (pos !== -1) stack.splice(pos, 1);
+        else stack.push({ type: "'", index: i });
+      }
+    }
+  }
+
+  return stack;
+}
+
+function lastOfType(stack: Array<{ type: string; index: number }>, type: string): number {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (stack[i].type === type) return i;
+  }
+  return -1;
+}
+
+/**
+ * Find the index of the matching closer for an opener.
+ */
+function findCloser(s: string, type: '(' | '"' | "'", openerIdx: number): number {
+  if (type === '(') {
+    let depth = 0;
+    for (let i = openerIdx; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  }
+  for (let i = openerIdx + 1; i < s.length; i++) {
+    if (s[i] === type) return i;
+  }
+  return -1;
+}
+
+/**
+ * Check if parentheses and quotes are balanced.
+ * Intra-word apostrophes (Oxy's, Nate's) are ignored — only quote-mark
+ * apostrophes (at word boundaries) count.
+ */
+function isBalanced(s: string): boolean {
+  let paren = 0;
+  let dq = 0;
+  let sq = 0;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') paren++;
+    else if (ch === ')') {
+      if (paren > 0) paren--;
+    } else if (ch === '"') dq++;
+    else if (ch === "'") {
+      if (isQuoteMark(s, i)) sq++;
+    }
+  }
+
+  return paren === 0 && dq % 2 === 0 && sq % 2 === 0;
+}
+
+/**
+ * Strip trailing punctuation: , ; : - — and surrounding whitespace.
+ * Does NOT strip a ')' that closes a balanced pair.
  */
 function stripTrailingPunctuation(s: string): string {
-  return s.replace(/[\s,;:\-—("')]+$/g, '').trim();
+  return s.replace(/[\s,;:\-—]+$/g, '').trim();
+}
+
+/**
+ * Owner requirement: no title ends in a trailing parenthetical tag like
+ * "(CTO)".  If the title ends with ')' that closes a balanced paren group,
+ * remove the whole group (including its '(') and re-strip punctuation and
+ * stopwords, provided ≥ 4 words remain.  Otherwise keep the title intact.
+ */
+function stripTrailingParenthetical(s: string): string {
+  if (!s.endsWith(')')) return s;
+  // Find the matching opener from the end
+  let depth = 0;
+  let openerIdx = -1;
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] === ')') depth++;
+    else if (s[i] === '(') {
+      depth--;
+      if (depth === 0) {
+        openerIdx = i;
+        break;
+      }
+    }
+  }
+  if (openerIdx === -1) return s;
+  // Must be preceded by a space (the parenthetical is a separate chunk)
+  if (openerIdx > 0 && s[openerIdx - 1] !== ' ') return s;
+  const before = s.slice(0, openerIdx).trimEnd();
+  const words = before.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length < 4) return s;
+  // Re-strip trailing punctuation and stopwords
+  let result = stripTrailingPunctuation(before);
+  result = dropDanglingStopword(result);
+  return result;
 }
 
 /**
@@ -296,7 +522,7 @@ function dropDanglingStopword(s: string): string {
 }
 
 /**
- * Fallback: first 120 chars at a word boundary.
+ * Fallback: first 120 chars at a word boundary, ≤ 15 words.
  */
 function fallback(long: string): string {
   if (long.length <= 120) {
