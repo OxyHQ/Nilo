@@ -1118,7 +1118,8 @@ describe('memories system database search includes detail', () => {
       .select({ id: pages.id, title: pages.title, databaseId: pages.databaseId })
       .from(pages)
       .where(compiled.where);
-    expect(rows.map((r) => r.title)).toEqual(['Sunny day', 'Rainy night']);
+    // No ORDER BY on this query, so sort before asserting.
+    expect(rows.map((r) => r.title).sort()).toEqual(['Rainy night', 'Sunny day']);
     expect(rows.every((r) => r.databaseId === memoriesId)).toBe(true);
   });
 

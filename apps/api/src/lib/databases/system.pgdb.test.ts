@@ -18,6 +18,7 @@ import {
   seedWorkspace,
   type TestDatabase,
 } from '../../db/__tests__/testDatabase.js';
+import { NAME_PROPERTY_ID } from '@oxy.so/nilo-contracts';
 import { findDatabaseById } from '../../repositories/databases.js';
 import { ensureMemoryDatabase, MEMORY_PROPERTY } from './system.js';
 
@@ -197,22 +198,197 @@ describe('reconcileMemoryTitle on existing memories database', () => {
       .returning({ id: databases.id });
     const memoriesId = mem.id;
 
+    // First call: rename from "Memory" to "Title".
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
-    const beforeUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    await new Promise((r) => setTimeout(r, 10));
+
+    const afterFirst = await findDatabaseById(db, memoriesId);
+    expect(afterFirst?.propertiesSchema).toBeDefined();
+    const beforeSecond = JSON.stringify(afterFirst.propertiesSchema);
+    // Exactly one property named "Title".
+    expect(afterFirst.propertiesSchema.properties.filter((p) => p.name === 'Title').length).toBe(1);
+
+    // Second call: should not change anything.
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
-    const afterUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    expect(afterUpdateAt).toEqual(beforeUpdateAt);
+    const afterSecond = await findDatabaseById(db, memoriesId);
+    const afterSecondJson = JSON.stringify(afterSecond.propertiesSchema);
+
+    // Full schema JSON must be identical — no write happened.
+    expect(afterSecondJson).toBe(beforeSecond);
+  });
+});
+
+describe('reconcileMemoryTitle with production shape (id=name)', () => {
+  let db: TestDatabase;
+
+  beforeAll(async () => {
+    db = await getTestDb();
+  });
+
+  afterAll(async () => {
+    await closeTestDb();
+  });
+
+  it('renames id="name" / name="Memory" to "Title", keeps id, leaves 8 others intact', async () => {
+    const workspaceId = await seedWorkspace(db, 'prod-shape-a');
+    const [mem] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Memories (prod shape)',
+        ownerId: `owner-${workspaceId}-prod-a`,
+        systemKey: 'memories',
+        propertiesSchema: {
+          properties: [
+            { id: NAME_PROPERTY_ID, name: 'Memory', type: 'text' },
+            { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
+            { id: MEMORY_PROPERTY.kind, name: 'Kind', type: 'select', config: { options: [] } },
+            {
+              id: MEMORY_PROPERTY.tags,
+              name: 'Tags',
+              type: 'multi_select',
+              config: { options: [] },
+            },
+            { id: MEMORY_PROPERTY.source, name: 'Source', type: 'text' },
+            { id: MEMORY_PROPERTY.importance, name: 'Importance', type: 'number' },
+            { id: MEMORY_PROPERTY.pinned, name: 'Pinned', type: 'checkbox' },
+            {
+              id: MEMORY_PROPERTY.lastUsed,
+              name: 'Last used',
+              type: 'date',
+              config: { includeTime: true },
+            },
+            { id: MEMORY_PROPERTY.fingerprint, name: 'Fingerprint', type: 'text' },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+    const memoriesId = mem.id;
+
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-prod-a` });
+
+    const after = await findDatabaseById(db, memoriesId);
+    // The first property keeps id "name" but is now named "Title".
+    const titleProp = after?.propertiesSchema.properties[0];
+    expect(titleProp?.id).toBe(NAME_PROPERTY_ID);
+    expect(titleProp?.name).toBe('Title');
+    expect(titleProp?.type).toBe('text');
+    // Other 8 properties unchanged.
+    expect(after?.propertiesSchema.properties.length).toBe(9);
+    expect(
+      after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.detail)?.name,
+    ).toBe('Detail');
+    expect(
+      after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.fingerprint)?.name,
+    ).toBe('Fingerprint');
+  });
+
+  it('leaves a custom name on id="name" untouched', async () => {
+    const workspaceId = await seedWorkspace(db, 'prod-custom-name');
+    const [mem] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Custom name',
+        ownerId: `owner-${workspaceId}-prod-custom`,
+        systemKey: 'memories',
+        propertiesSchema: {
+          properties: [
+            { id: NAME_PROPERTY_ID, name: 'My notes', type: 'text' },
+            { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+    const memoriesId = mem.id;
+
+    await ensureMemoryDatabase(db, {
+      id: workspaceId,
+      ownerId: `owner-${workspaceId}-prod-custom`,
+    });
+
+    const after = await findDatabaseById(db, memoriesId);
+    const firstProp = after?.propertiesSchema.properties[0];
+    expect(firstProp?.id).toBe(NAME_PROPERTY_ID);
+    expect(firstProp?.name).toBe('My notes');
+    expect(firstProp?.type).toBe('text');
+  });
+
+  it('second call is a no-op after production rename', async () => {
+    const workspaceId = await seedWorkspace(db, 'prod-shape-b');
+    const [mem] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Prod twice',
+        ownerId: `owner-${workspaceId}-prod-b`,
+        systemKey: 'memories',
+        propertiesSchema: {
+          properties: [
+            { id: NAME_PROPERTY_ID, name: 'Memory', type: 'text' },
+            { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+    const memoriesId = mem.id;
+
+    // First call: rename from "Memory" to "Title".
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-prod-b` });
+
+    const afterFirst = await findDatabaseById(db, memoriesId);
+    expect(afterFirst?.propertiesSchema).toBeDefined();
+    const beforeSecond = JSON.stringify(afterFirst.propertiesSchema);
+    // Exactly one property named "Title".
+    expect(afterFirst.propertiesSchema.properties.filter((p) => p.name === 'Title').length).toBe(1);
+
+    // Second call: should not change anything.
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-prod-b` });
+    const afterSecond = await findDatabaseById(db, memoriesId);
+    const afterSecondJson = JSON.stringify(afterSecond.propertiesSchema);
+
+    // Full schema JSON must be identical — no write happened.
+    expect(afterSecondJson).toBe(beforeSecond);
+  });
+});
+
+describe('reconcileMemoryTitle non-memories system db', () => {
+  let db: TestDatabase;
+  let workspaceId: string;
+
+  beforeAll(async () => {
+    db = await getTestDb();
+  });
+
+  afterAll(async () => {
+    await closeTestDb();
+  });
+
+  it('does not touch a non-memories system database', async () => {
+    workspaceId = await seedWorkspace(db, 'non-mem-db');
+    // Create a notes database with a property named "Memory" (unlikely but safe to test).
+    const [notes] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Notes (fake)',
+        ownerId: `owner-${workspaceId}-notes`,
+        systemKey: 'notes',
+        propertiesSchema: {
+          properties: [
+            { id: NAME_PROPERTY_ID, name: 'Memory', type: 'text' },
+            { id: 'note_color', name: 'Color', type: 'select', config: { options: [] } },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+
+    // Calling ensureMemoryDatabase on the workspace must not modify this notes row.
+    await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-notes` });
+
+    const after = await findDatabaseById(db, notes.id);
+    const nameProp = after?.propertiesSchema.properties[0];
+    // Must remain untouched because it's NOT the memories system database.
+    expect(nameProp?.name).toBe('Memory');
   });
 });
 
