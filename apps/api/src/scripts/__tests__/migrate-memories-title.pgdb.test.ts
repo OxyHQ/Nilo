@@ -815,6 +815,7 @@ describe('migrate-memories-title', () => {
     // Seed rows where detail/title have values that JSON.parse would normally
     // turn into primitives: "42", "true", "null", "[1]", '{"a":1}' plus
     // unicode/quotes/backslashes to exercise all JSONB edge cases.
+    // Also seed 2 archived rows to verify archived rows stay untouched.
     const specialValues = [
       '42',
       'true',
@@ -826,33 +827,40 @@ describe('migrate-memories-title', () => {
       'backslash: C:\\Path\\file.txt',
     ];
     const specialRowIds: string[] = [];
+    // Two extra rows that will be archived — the script skips archived rows,
+    // so they must stay byte-identical (no JS round trip, no merge).
+    const archivedRowIds: string[] = [];
 
+    // Live rows
     for (let i = 0; i < specialValues.length; i++) {
       const id = `mt-verbatim-${i}-${scope}`;
       specialRowIds.push(id);
-      await db
-        .insert(pages)
-        .values({
-          id,
-          workspaceId: wsIdUser,
-          ownerId: USER,
-          databaseId: dbIdUser,
-          title: '',
-          archived: false,
-          // Plain object — drizzle serializes the properties column as jsonb.
-          properties: {
-            [MEMORY_PROPERTY.title]: { text: `verbatim title ${i}` },
-            [MEMORY_PROPERTY.detail]: { text: specialValues[i] },
-          },
-        })
-        .execute();
+      await insertPageWithProps(id, wsIdUser, USER, dbIdUser, false, {
+        [MEMORY_PROPERTY.title]: { text: `verbatim title ${i}` },
+        [MEMORY_PROPERTY.detail]: { text: specialValues[i] },
+      });
     }
+
+    // Archived rows (detail '42' and unicode — exercise both value types)
+    const archivedId0 = `mt-verbatim-arch-${scope}`;
+    const archivedId1 = `mt-verbatim-arch2-${scope}`;
+    archivedRowIds.push(archivedId0, archivedId1);
+    await insertPageWithProps(archivedId0, wsIdUser, USER, dbIdUser, true, {
+      [MEMORY_PROPERTY.title]: { text: 'archived special value' },
+      [MEMORY_PROPERTY.detail]: { text: '42' },
+    });
+    await insertPageWithProps(archivedId1, wsIdUser, USER, dbIdUser, true, {
+      [MEMORY_PROPERTY.title]: { text: 'archived unicode' },
+      [MEMORY_PROPERTY.detail]: { text: 'unicode: café naïve 🚀' },
+    });
 
     // ── (a) Capture properties::text and updated_at of ALL seeded rows ──
     const capturedText = new Map<string, string>();
     const capturedUpdated = new Map<string, string>();
     const capturedArchived = new Map<string, boolean>();
-    for (const id of specialRowIds) {
+    // Include both live and archived rows.
+    const allRowIds = [...specialRowIds, ...archivedRowIds];
+    for (const id of allRowIds) {
       const row = await db
         .select({
           propertiesText: sql<string>`properties::text`,
@@ -908,6 +916,38 @@ describe('migrate-memories-title', () => {
       expect(propText(props, MEMORY_PROPERTY.title)).toBe(`verbatim title ${i}`);
     }
 
+    // (c.2b) Archived rows: properties::text byte-identical (script skips archived rows)
+    // (c.2c) Live rows: properties::text byte-identical for rows the script does NOT change
+    // (short titles, non-empty detail → untouched by migration script)
+    for (const id of allRowIds) {
+      const row = await db
+        .select({ propertiesText: sql<string>`properties::text` })
+        .from(pages)
+        .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      expect(row[0].propertiesText).toBe(capturedText.get(id));
+    }
+
+    // (c.3b) jsonb_typeof(properties) = 'object' for archived rows (live + backup)
+    for (const id of archivedRowIds) {
+      const client = (
+        db as unknown as {
+          $client: { unsafe: (q: string, params: unknown[]) => Promise<unknown[]> };
+        }
+      ).$client;
+      // Live row
+      const liveType = (await client.unsafe(
+        `select jsonb_typeof(properties) as t from pages where id = $1 and database_id = $2`,
+        [id, dbIdUser],
+      )) as Array<{ t: string }>;
+      expect(liveType[0]?.t).toBe('object');
+      // Backup row
+      const backupType = (await client.unsafe(
+        `select jsonb_typeof(properties) as t from memories_backup_20261205 where database_id = $1 and id = $2`,
+        [dbIdUser, id],
+      )) as Array<{ t: string }>;
+      expect(backupType[0]?.t).toBe('object');
+    }
+
     // (c.3) jsonb_typeof(properties) = 'object' for every seeded row (live + backup)
     // Live rows
     for (const id of specialRowIds) {
@@ -936,10 +976,10 @@ describe('migrate-memories-title', () => {
       expect(backupType[0]?.t).toBe('object');
     }
 
-    // ── Mutate ALL seeded rows, then restore ──
+    // ── Mutate ALL seeded rows (live and archived), then restore ──
 
     // Mutate every seeded row (different properties + updated_at)
-    for (const id of specialRowIds) {
+    for (const id of allRowIds) {
       await db
         .update(pages)
         .set({
@@ -970,7 +1010,7 @@ describe('migrate-memories-title', () => {
     // (d.1) pages.properties::text === captured text for every seeded row
     // (d.2) updated_at === captured updated_at for every seeded row
     // (d.3) jsonb_typeof='object' for every seeded row
-    for (const id of specialRowIds) {
+    for (const id of allRowIds) {
       const client = (
         db as unknown as {
           $client: { unsafe: (q: string, params: unknown[]) => Promise<unknown[]> };
