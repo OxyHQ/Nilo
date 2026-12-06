@@ -403,4 +403,189 @@ describe('memory tools', () => {
       message: 'title max 120 chars: put the full fact, dates, reasons and sources in detail',
     });
   });
+
+  // ── Memory database kind reconciliation ──
+
+  it('appends missing kinds to an existing memories database and accepts the new kind', async () => {
+    const home = await ensurePersonalNotesHome(USER);
+    const [mem] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
+    // Seed: keep only the 5 original options (remove 'decision').
+    const oldKinds = [
+      { id: 'preference', name: 'Preference', color: 'purple' },
+      { id: 'fact', name: 'Fact', color: 'blue' },
+      { id: 'episode', name: 'Episode', color: 'orange' },
+      { id: 'procedure', name: 'Procedure', color: 'green' },
+      { id: 'project', name: 'Project', color: 'yellow' },
+    ];
+    const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
+    kindProp.config = { ...kindProp.config, options: oldKinds };
+    await db
+      .update(databases)
+      .set({ propertiesSchema: mem.propertiesSchema })
+      .where(eq(databases.id, mem.id));
+
+    // Re-run the ensure path; the reconcile should append 'decision'.
+    const { ensureMemoryDatabase } = await import('../../lib/databases/system.js');
+    const refreshed = await ensureMemoryDatabase(getDb(), {
+      id: home.workspaceId,
+      ownerId: USER,
+    });
+    const kindsAfter = refreshed.propertiesSchema.properties
+      .find((p) => p.id === 'memory_kind')!
+      .config!.options.map((o) => o.id);
+
+    expect(kindsAfter).toContain('decision');
+    expect(kindsAfter.length).toBe(6);
+
+    // Saving a decision now succeeds.
+    const memory = await save(USER, {
+      title: 'Chose Postgres for new services',
+      detail: 'Better JOINs and mature tooling for OLTP.',
+      kind: 'decision',
+    });
+    expect(memory.memory.kind).toBe('Decision');
+  });
+
+  it('rejects decision kind with empty detail after reconcile', async () => {
+    // ensurePersonalNotesHome calls ensureMemoryDatabase which reconciles
+    // the full 6-kind schema on first use.  Verify the validation works.
+    await expect(save(USER, { title: 'No detail', kind: 'decision' })).rejects.toThrow(
+      /requires a non-empty detail/,
+    );
+  });
+
+  it('preserves owner-added kinds and option order through reconciliation', async () => {
+    const home = await ensurePersonalNotesHome(USER);
+    const [mem] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
+    // Simulate: 5 original kinds + an owner-added 'idea'.
+    const kinds = [
+      { id: 'preference', name: 'Preference', color: 'purple' },
+      { id: 'fact', name: 'Fact', color: 'blue' },
+      { id: 'episode', name: 'Episode', color: 'orange' },
+      { id: 'procedure', name: 'Procedure', color: 'green' },
+      { id: 'project', name: 'Project', color: 'yellow' },
+      { id: 'idea', name: 'Idea', color: 'default' },
+    ];
+    const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
+    kindProp.config = { ...kindProp.config, options: kinds };
+    await db
+      .update(databases)
+      .set({ propertiesSchema: mem.propertiesSchema })
+      .where(eq(databases.id, mem.id));
+
+    // Re-run ensure (triggers reconcile).
+    const { ensureMemoryDatabase } = await import('../../lib/databases/system.js');
+    await ensureMemoryDatabase(getDb(), { id: home.workspaceId, ownerId: USER });
+
+    // Read back directly from the DB to verify.
+    const [row] = await db
+      .select({ propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(eq(databases.id, mem.id));
+    const options = row!.propertiesSchema.properties.find(
+      (p: { id: string }) => p.id === 'memory_kind',
+    )!.config!.options;
+    const optionIds = options.map((o: { id: string }) => o.id);
+
+    expect(optionIds).toContain('idea');
+    expect(optionIds).toContain('decision');
+    // 'idea' stays at index 5, 'decision' appended at the end.
+    expect(optionIds[5]).toBe('idea');
+    expect(optionIds[6]).toBe('decision');
+  });
+
+  it('does not duplicate kinds when reconcile runs twice', async () => {
+    const home = await ensurePersonalNotesHome(USER);
+    const [mem] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
+
+    // Seed: all 6 canonical kinds already present.
+    const fullKinds = [
+      { id: 'preference', name: 'Preference', color: 'purple' },
+      { id: 'fact', name: 'Fact', color: 'blue' },
+      { id: 'episode', name: 'Episode', color: 'orange' },
+      { id: 'procedure', name: 'Procedure', color: 'green' },
+      { id: 'project', name: 'Project', color: 'yellow' },
+      { id: 'decision', name: 'Decision', color: 'red' },
+    ];
+    const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
+    kindProp.config = { ...kindProp.config, options: fullKinds };
+    await db
+      .update(databases)
+      .set({ propertiesSchema: mem.propertiesSchema })
+      .where(eq(databases.id, mem.id));
+
+    // Re-read to get the CAS baseline.
+    const [mem2] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(eq(databases.id, mem.id));
+
+    const { ensureMemoryDatabase } = await import('../../lib/databases/system.js');
+    // Run reconcile twice; neither should add anything.
+    await ensureMemoryDatabase(getDb(), { id: home.workspaceId, ownerId: USER });
+    await ensureMemoryDatabase(getDb(), { id: home.workspaceId, ownerId: USER });
+
+    const [row] = await db
+      .select({ propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(eq(databases.id, mem2.id));
+    const options = row!.propertiesSchema.properties.find(
+      (p: { id: string }) => p.id === 'memory_kind',
+    )!.config!.options;
+    expect(options.length).toBe(6);
+  });
+
+  it('leaves a fully-populated database unchanged', async () => {
+    const home = await ensurePersonalNotesHome(USER);
+    const [mem] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(and(eq(databases.workspaceId, home.workspaceId), eq(databases.systemKey, 'memories')));
+
+    // Seed: all 6 canonical kinds present.
+    const fullKinds = [
+      { id: 'preference', name: 'Preference', color: 'purple' },
+      { id: 'fact', name: 'Fact', color: 'blue' },
+      { id: 'episode', name: 'Episode', color: 'orange' },
+      { id: 'procedure', name: 'Procedure', color: 'green' },
+      { id: 'project', name: 'Project', color: 'yellow' },
+      { id: 'decision', name: 'Decision', color: 'red' },
+    ];
+    const kindProp = mem.propertiesSchema.properties.find((p) => p.id === 'memory_kind')!;
+    kindProp.config = { ...kindProp.config, options: fullKinds };
+    await db
+      .update(databases)
+      .set({ propertiesSchema: mem.propertiesSchema })
+      .where(eq(databases.id, mem.id));
+
+    // Read back and count.
+    const [after] = await db
+      .select({ id: databases.id, propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(eq(databases.id, mem.id));
+    const before = after.propertiesSchema.properties.find(
+      (p: { id: string }) => p.id === 'memory_kind',
+    )!.config!.options.length;
+
+    const { ensureMemoryDatabase } = await import('../../lib/databases/system.js');
+    await ensureMemoryDatabase(getDb(), { id: home.workspaceId, ownerId: USER });
+
+    const [row] = await db
+      .select({ propertiesSchema: databases.propertiesSchema })
+      .from(databases)
+      .where(eq(databases.id, mem.id));
+    const afterLen = row!.propertiesSchema.properties.find(
+      (p: { id: string }) => p.id === 'memory_kind',
+    )!.config!.options.length;
+    expect(afterLen).toBe(before);
+  });
 });
