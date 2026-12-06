@@ -20,7 +20,7 @@ import {
 } from '../../db/__tests__/testDatabase.js';
 import { NAME_PROPERTY_ID } from '@oxy.so/nilo-contracts';
 import { findDatabaseById } from '../../repositories/databases.js';
-import { ensureMemoryDatabase, MEMORY_PROPERTY } from './system.js';
+import { ensureMemoryDatabase, MEMORY_KINDS, MEMORY_PROPERTY } from './system.js';
 
 describe('reconcileMemoryTitle on existing memories database', () => {
   let db: TestDatabase;
@@ -78,9 +78,13 @@ describe('reconcileMemoryTitle on existing memories database', () => {
     expect(
       after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.detail)?.name,
     ).toBe('Detail');
-    expect(
-      after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.kind)?.config,
-    ).toEqual({ options: [] });
+    // Kind: options are filled with the canonical MEMORY_KINDS.
+    const kindProp = after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.kind);
+    expect(kindProp?.type).toBe('select');
+    expect(kindProp?.config?.options).toEqual(MEMORY_KINDS.map((k) => ({ ...k })));
+    // Tags: empty config is unchanged.
+    const tagsProp = after?.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.tags);
+    expect(tagsProp?.config).toEqual({ options: [] });
   });
 
   it('leaves a custom name untouched', async () => {
