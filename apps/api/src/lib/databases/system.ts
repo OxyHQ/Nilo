@@ -486,14 +486,20 @@ async function reconcileMemoryTitle(tx: PgHandle, record: DatabaseRecord): Promi
   );
   if (prop && prop.name === 'Memory') {
     prop.name = 'Title';
-    const titleId = prop.id === MEMORY_PROPERTY.title ? 'memory_title' : 'name';
+    // Use a parameterised jsonb predicate so Postgres can determine the
+    // parameter type via the ::jsonb cast.
     await tx
       .update(databases)
       .set({ propertiesSchema: record.propertiesSchema })
       .where(
         and(
           eq(databases.id, record.id),
-          sql`properties_schema->'properties' @> '${sql.raw(`[{"id":"${titleId}","name":"Memory"}]`)}'`,
+          sql`${databases.propertiesSchema}->'properties' @> ${JSON.stringify([
+            {
+              id: prop.id,
+              name: 'Memory',
+            },
+          ])}::jsonb`,
         ),
       );
     // Refresh the local schema copy so the returned record is consistent.

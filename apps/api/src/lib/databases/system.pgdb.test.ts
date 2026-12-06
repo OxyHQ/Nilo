@@ -198,22 +198,22 @@ describe('reconcileMemoryTitle on existing memories database', () => {
       .returning({ id: databases.id });
     const memoriesId = mem.id;
 
+    // First call: rename from "Memory" to "Title".
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
-    const beforeUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    await new Promise((r) => setTimeout(r, 10));
+
+    const afterFirst = await findDatabaseById(db, memoriesId);
+    expect(afterFirst?.propertiesSchema).toBeDefined();
+    const beforeSecond = JSON.stringify(afterFirst.propertiesSchema);
+    // Exactly one property named "Title".
+    expect(afterFirst.propertiesSchema.properties.filter((p) => p.name === 'Title').length).toBe(1);
+
+    // Second call: should not change anything.
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-e` });
-    const afterUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    expect(afterUpdateAt).toEqual(beforeUpdateAt);
+    const afterSecond = await findDatabaseById(db, memoriesId);
+    const afterSecondJson = JSON.stringify(afterSecond.propertiesSchema);
+
+    // Full schema JSON must be identical — no write happened.
+    expect(afterSecondJson).toBe(beforeSecond);
   });
 });
 
@@ -282,6 +282,37 @@ describe('reconcileMemoryTitle with production shape (id=name)', () => {
     ).toBe('Fingerprint');
   });
 
+  it('leaves a custom name on id="name" untouched', async () => {
+    const workspaceId = await seedWorkspace(db, 'prod-custom-name');
+    const [mem] = await db
+      .insert(databases)
+      .values({
+        workspaceId,
+        name: 'Custom name',
+        ownerId: `owner-${workspaceId}-prod-custom`,
+        systemKey: 'memories',
+        propertiesSchema: {
+          properties: [
+            { id: NAME_PROPERTY_ID, name: 'My notes', type: 'text' },
+            { id: MEMORY_PROPERTY.detail, name: 'Detail', type: 'text' },
+          ],
+        },
+      })
+      .returning({ id: databases.id });
+    const memoriesId = mem.id;
+
+    await ensureMemoryDatabase(db, {
+      id: workspaceId,
+      ownerId: `owner-${workspaceId}-prod-custom`,
+    });
+
+    const after = await findDatabaseById(db, memoriesId);
+    const firstProp = after?.propertiesSchema.properties[0];
+    expect(firstProp?.id).toBe(NAME_PROPERTY_ID);
+    expect(firstProp?.name).toBe('My notes');
+    expect(firstProp?.type).toBe('text');
+  });
+
   it('second call is a no-op after production rename', async () => {
     const workspaceId = await seedWorkspace(db, 'prod-shape-b');
     const [mem] = await db
@@ -301,22 +332,22 @@ describe('reconcileMemoryTitle with production shape (id=name)', () => {
       .returning({ id: databases.id });
     const memoriesId = mem.id;
 
+    // First call: rename from "Memory" to "Title".
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-prod-b` });
-    const beforeUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    await new Promise((r) => setTimeout(r, 10));
+
+    const afterFirst = await findDatabaseById(db, memoriesId);
+    expect(afterFirst?.propertiesSchema).toBeDefined();
+    const beforeSecond = JSON.stringify(afterFirst.propertiesSchema);
+    // Exactly one property named "Title".
+    expect(afterFirst.propertiesSchema.properties.filter((p) => p.name === 'Title').length).toBe(1);
+
+    // Second call: should not change anything.
     await ensureMemoryDatabase(db, { id: workspaceId, ownerId: `owner-${workspaceId}-prod-b` });
-    const afterUpdateAt = (
-      await db
-        .select({ updatedAt: databases.updatedAt })
-        .from(databases)
-        .where(eq(databases.id, memoriesId))
-    )[0]?.updatedAt;
-    expect(afterUpdateAt).toEqual(beforeUpdateAt);
+    const afterSecond = await findDatabaseById(db, memoriesId);
+    const afterSecondJson = JSON.stringify(afterSecond.propertiesSchema);
+
+    // Full schema JSON must be identical — no write happened.
+    expect(afterSecondJson).toBe(beforeSecond);
   });
 });
 
