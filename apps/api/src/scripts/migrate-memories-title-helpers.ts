@@ -202,19 +202,14 @@ export async function writeBackupRowsForDb(sql: postgres.Sql, dbId: string): Pro
  * Verify that every source row id exists in the backup table for this database.
  *
  * Counts pages rows whose id does NOT appear in the backup for this database.
+ * Checks ALL rows (including archived) — every source row must be backed up.
  * If any row is missing, log a FATAL message and exit(3) before any updates.
  */
-export async function verifyBackupIntegrity(
-  sql: postgres.Sql,
-  dbId: string,
-  _expectedCount: number,
-): Promise<void> {
-  // Count source rows NOT in backup.
+export async function verifyBackupIntegrity(sql: postgres.Sql, dbId: string): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   const result = await sql<{ count: bigint }[]>`
     select count(*) from pages p
     where p.database_id = ${dbId}
-      and p.archived = false
       and not exists (
         select 1 from ${sql(BACKUP_TABLE)} b
         where b.database_id = p.database_id and b.id = p.id

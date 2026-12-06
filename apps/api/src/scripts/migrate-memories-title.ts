@@ -292,8 +292,8 @@ async function main(): Promise<void> {
       // Create backup BEFORE any updates (server-side INSERT ... SELECT).
       await writeBackupRowsForDb(sql, dbId);
 
-      // Verify every live source row is present in the backup before proceeding.
-      await verifyBackupIntegrity(sql, dbId, rows.length);
+      // Verify every source row (including archived) is present in the backup.
+      await verifyBackupIntegrity(sql, dbId);
 
       let retitled = 0;
       let detailFilled = 0;

@@ -521,17 +521,36 @@ describe('migrate-memories-title', () => {
     const wsIdUser = await getWorkspaceId(USER);
     if (!wsIdUser) throw new Error('workspace missing');
 
-    // Seed a row for this test.
-    await insertPageWithProps(`mt-restore-${scope}`, wsIdUser, USER, dbIdUser, false, {
+    // Seed a mix of rows including a dedup pair (same title) so we can verify
+    // that dedup-archived rows return to archived=false after restore.
+    const dedupA = `mt-restore-a-${scope}`;
+    const dedupB = `mt-restore-b-${scope}`;
+    await insertPageWithProps(dedupA, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'restore dedup test' },
+      [MEMORY_PROPERTY.detail]: { text: 'dedup detail A' },
+    });
+    await insertPageWithProps(dedupB, wsIdUser, USER, dbIdUser, false, {
+      [MEMORY_PROPERTY.title]: { text: 'restore dedup test' },
+      [MEMORY_PROPERTY.detail]: { text: 'dedup detail B' },
+    });
+    await insertPageWithProps(`mt-restore-single-${scope}`, wsIdUser, USER, dbIdUser, false, {
       [MEMORY_PROPERTY.title]: { text: 'restore test row' },
       [MEMORY_PROPERTY.detail]: { text: 'detail for restore' },
     });
 
-    // First apply creates the backup.
+    // First apply creates the backup and merges the dedup pair.
     const result1 = await runScript(['--apply']);
     expect(result1.exitCode, result1.stderr + result1.stdout).toBe(0);
 
-    // Get the ORIGINAL backup rows
+    // After apply, the dedup survivor should be live and the merged-away row
+    // should be archived.
+    const dedupBAfterApply = await db
+      .select({ archived: pages.archived })
+      .from(pages)
+      .where(eq(pages.id, dedupB));
+    expect(dedupBAfterApply[0]?.archived).toBe(true);
+
+    // Get the ORIGINAL backup rows (before mutation)
     const backupRows = (await db
       .select({
         id: sql<string>`id`,
@@ -548,44 +567,39 @@ describe('migrate-memories-title', () => {
     }>;
     expect(backupRows.length).toBeGreaterThan(0);
 
-    // Mutate a row to prove restore works.
-    const mutantId = `mt-restore-${scope}`;
-    await db
-      .update(pages)
-      .set({
-        title: 'MUTATED_TIT',
-        properties: JSON.stringify({
-          [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
-        }) as never,
-      })
-      .where(and(eq(pages.id, mutantId), eq(pages.databaseId, dbIdUser)));
+    // Mutate all seeded rows to prove restore works.
+    for (const id of [dedupA, dedupB, `mt-restore-single-${scope}`]) {
+      await db
+        .update(pages)
+        .set({
+          title: 'MUTATED_TIT',
+          properties: JSON.stringify({
+            [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
+          }) as never,
+        })
+        .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      // Force archived=true for dedupB to simulate post-merge state.
+      if (id === dedupB) {
+        await db.update(pages).set({ archived: true }).where(eq(pages.id, dedupB));
+      }
+    }
     await db.execute(sql`select 1`); // flush
 
-    // Verify mutation
-    const mutated = await db
-      .select({ title: pages.title })
+    // Verify mutations
+    const mutatedB = await db
+      .select({ archived: pages.archived, title: pages.title })
       .from(pages)
-      .where(and(eq(pages.id, mutantId), eq(pages.databaseId, dbIdUser)));
-    expect(mutated[0]?.title).toBe('MUTATED_TIT');
+      .where(eq(pages.id, dedupB));
+    expect(mutatedB[0]?.archived).toBe(true);
+    expect(mutatedB[0]?.title).toBe('MUTATED_TIT');
 
     // Restore from backup
     const result = await runScript(['--restore-from-backup']);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Restore complete');
 
-    // Verify restored to original
-    const restored = await db
-      .select({
-        title: pages.title,
-        properties: pages.properties,
-        archived: pages.archived,
-      })
-      .from(pages)
-      .where(and(eq(pages.id, mutantId), eq(pages.databaseId, dbIdUser)));
-    expect(restored.length).toBe(1);
-    expect(restored[0].title).not.toBe('MUTATED_TIT');
-
-    // Verify ALL rows match their backup originals
+    // Verify ALL rows match their backup originals.
+    // This includes dedup-archived rows returning to archived=false.
     for (const bk of backupRows) {
       const row = await db
         .select({
@@ -600,6 +614,15 @@ describe('migrate-memories-title', () => {
       expect(row[0].archived).toBe(bk.archived as boolean);
       expect(JSON.stringify(row[0].properties)).toBe(JSON.stringify(bk.properties));
     }
+
+    // Specifically verify: dedup-archived row (dedupB) returns to archived=false
+    // because its backup was created BEFORE the migration archive.
+    const restoredB = await db
+      .select({ archived: pages.archived, title: pages.title })
+      .from(pages)
+      .where(eq(pages.id, dedupB));
+    expect(restoredB[0]?.archived).toBe(false);
+    expect(restoredB[0]?.title).not.toBe('MUTATED_TIT');
   });
 
   it('dedup excludes archived rows: archived row with same title as live row is not merged away', async () => {
@@ -790,72 +813,188 @@ describe('migrate-memories-title', () => {
     if (!wsIdUser) throw new Error('workspace missing');
 
     // Seed rows where detail/title have values that JSON.parse would normally
-    // turn into primitives: "42", "true", "null", "[1]", '{"a":1}'
-    const specialValues = ['42', 'true', 'null', '[1]', '{"a":1}'];
+    // turn into primitives: "42", "true", "null", "[1]", '{"a":1}' plus
+    // unicode/quotes/backslashes to exercise all JSONB edge cases.
+    const specialValues = [
+      '42',
+      'true',
+      'null',
+      '[1]',
+      '{"a":1}',
+      'unicode: café naïve 🚀',
+      'quotes: "hello" and \'world\'',
+      'backslash: C:\\Path\\file.txt',
+    ];
     const specialRowIds: string[] = [];
 
     for (let i = 0; i < specialValues.length; i++) {
       const id = `mt-verbatim-${i}-${scope}`;
       specialRowIds.push(id);
-      await insertPageWithProps(id, wsIdUser, USER, dbIdUser, false, {
-        [MEMORY_PROPERTY.title]: { text: `verbatim title ${i}` },
-        [MEMORY_PROPERTY.detail]: { text: specialValues[i] },
-      });
+      await db
+        .insert(pages)
+        .values({
+          id,
+          workspaceId: wsIdUser,
+          ownerId: USER,
+          databaseId: dbIdUser,
+          title: '',
+          archived: false,
+          // Plain object — drizzle serializes the properties column as jsonb.
+          properties: {
+            [MEMORY_PROPERTY.title]: { text: `verbatim title ${i}` },
+            [MEMORY_PROPERTY.detail]: { text: specialValues[i] },
+          },
+        })
+        .execute();
     }
 
-    // Run apply
+    // ── (a) Capture properties::text and updated_at of ALL seeded rows ──
+    const capturedText = new Map<string, string>();
+    const capturedUpdated = new Map<string, string>();
+    const capturedArchived = new Map<string, boolean>();
+    for (const id of specialRowIds) {
+      const row = await db
+        .select({
+          propertiesText: sql<string>`properties::text`,
+          updatedAt: sql<string>`updated_at`,
+          archived: sql<boolean>`archived`,
+        })
+        .from(pages)
+        .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      capturedText.set(id, row[0].propertiesText);
+      capturedUpdated.set(id, row[0].updatedAt);
+      capturedArchived.set(id, row[0].archived);
+    }
+
+    // ── Run apply ──
     const result = await runScript(['--apply']);
     expect(result.exitCode, result.stderr + result.stdout).toBe(0);
 
-    // Verify backup contains the original raw JSONB values.
-    // Read backup rows as text and compare to what we seeded.
-    const backupRows = (await db
+    // ── (c) After --apply assertions ──
+
+    // (c.1) Backup properties::text === captured text for every seeded row
+    const backupRowsAll = (await db
       .select({
         id: sql<string>`id`,
         propertiesText: sql<string>`properties::text`,
+        archived: sql<boolean>`archived`,
       })
       .from(sql`memories_backup_20261205`)
       .where(sql`${sql.identifier('database_id')} = ${dbIdUser}`)) as unknown as Array<{
       id: string;
       propertiesText: string;
+      archived: boolean;
     }>;
-
-    // Every special-value row should be in the backup with its original value.
-    // Parse the properties JSON to extract the detail text, verifying the
-    // value was stored verbatim (not parsed into a number/bool/etc).
-    const idToBackup = new Map(backupRows.map((r) => [r.id, r.propertiesText]));
-    for (let i = 0; i < specialValues.length; i++) {
-      const id = `mt-verbatim-${i}-${scope}`;
+    const idToBackup = new Map(backupRowsAll.map((r) => [r.id, r]));
+    for (const id of specialRowIds) {
       expect(idToBackup.has(id)).toBe(true);
-      const propsObj = JSON.parse(idToBackup.get(id));
-      const detailText = (propsObj as Record<string, unknown>)[MEMORY_PROPERTY.detail] as
-        | { text?: string }
-        | undefined;
-      expect(detailText?.text).toBe(specialValues[i]);
+      expect(idToBackup.get(id)?.propertiesText).toBe(capturedText.get(id));
     }
 
-    // After restore, the row's properties should equal the original raw jsonb.
-    // Mutate a row's detail first.
-    const mutateId = specialRowIds[0];
-    await db
-      .update(pages)
-      .set({
-        properties: JSON.stringify({
-          [MEMORY_PROPERTY.title]: { text: 'MUTATED' },
-        }) as unknown as typeof pages.properties,
-      })
-      .where(and(eq(pages.id, mutateId), eq(pages.databaseId, dbIdUser)));
+    // (c.2) Live rows' detail text === original (not mangled, not refilled)
+    for (let i = 0; i < specialRowIds.length; i++) {
+      const id = specialRowIds[i];
+      const row = await db
+        .select({
+          properties: pages.properties,
+          title: pages.title,
+        })
+        .from(pages)
+        .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      const props = row[0].properties as Record<string, unknown>;
+      const detailText = (props[MEMORY_PROPERTY.detail] as { text?: string } | undefined)?.text;
+      expect(detailText).toBe(specialValues[i]);
+      // Title should be unchanged (not collapsed to 120 chars for short values)
+      expect(propText(props, MEMORY_PROPERTY.title)).toBe(`verbatim title ${i}`);
+    }
 
+    // (c.3) jsonb_typeof(properties) = 'object' for every seeded row (live + backup)
+    // Live rows
+    for (const id of specialRowIds) {
+      const client = (
+        db as unknown as {
+          $client: { unsafe: (q: string, params: unknown[]) => Promise<unknown[]> };
+        }
+      ).$client;
+      const liveType = (await client.unsafe(
+        `select jsonb_typeof(properties) as t from pages where id = $1 and database_id = $2`,
+        [id, dbIdUser],
+      )) as Array<{ t: string }>;
+      expect(liveType[0]?.t).toBe('object');
+    }
+    // Backup rows
+    for (const id of specialRowIds) {
+      const client = (
+        db as unknown as {
+          $client: { unsafe: (q: string, params: unknown[]) => Promise<unknown[]> };
+        }
+      ).$client;
+      const backupType = (await client.unsafe(
+        `select jsonb_typeof(properties) as t from memories_backup_20261205 where database_id = $1 and id = $2`,
+        [dbIdUser, id],
+      )) as Array<{ t: string }>;
+      expect(backupType[0]?.t).toBe('object');
+    }
+
+    // ── Mutate ALL seeded rows, then restore ──
+
+    // Mutate every seeded row (different properties + updated_at)
+    for (const id of specialRowIds) {
+      await db
+        .update(pages)
+        .set({
+          properties: JSON.stringify({
+            [MEMORY_PROPERTY.title]: { text: 'MUTATED_TITLE' },
+            [MEMORY_PROPERTY.detail]: { text: 'MUTATED_DETAIL' },
+          }) as never,
+        })
+        .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      // Explicitly set archived to true for some rows to verify archived=false is restored
+      const origArchived = capturedArchived.get(id);
+      if (origArchived === false) {
+        await db
+          .update(pages)
+          .set({ archived: true })
+          .where(and(eq(pages.id, id), eq(pages.databaseId, dbIdUser)));
+      }
+    }
+    await db.execute(sql`select 1`); // flush
+
+    // Restore from backup
     const result2 = await runScript(['--restore-from-backup']);
     expect(result2.exitCode).toBe(0);
+    expect(result2.stdout).toContain('Restore complete');
 
-    // After restore, the detail should match the original value.
-    const restored = await db
-      .select({ properties: pages.properties })
-      .from(pages)
-      .where(and(eq(pages.id, mutateId), eq(pages.databaseId, dbIdUser)));
-    const restoredProps = restored[0].properties as Record<string, unknown>;
-    expect(propText(restoredProps, MEMORY_PROPERTY.title)).toBe('verbatim title 0');
+    // ── (d) After --restore assertions ──
+
+    // (d.1) pages.properties::text === captured text for every seeded row
+    // (d.2) updated_at === captured updated_at for every seeded row
+    // (d.3) jsonb_typeof='object' for every seeded row
+    for (const id of specialRowIds) {
+      const client = (
+        db as unknown as {
+          $client: { unsafe: (q: string, params: unknown[]) => Promise<unknown[]> };
+        }
+      ).$client;
+      const row = (await client.unsafe(
+        `select properties::text as ptext, jsonb_typeof(properties) as jtype, archived, updated_at from pages where id = $1 and database_id = $2`,
+        [id, dbIdUser],
+      )) as Array<{
+        ptext: string;
+        jtype: string;
+        archived: string;
+        updated_at: string;
+      }>;
+      expect(row[0].ptext).toBe(capturedText.get(id));
+      const restoredDt = new Date(row[0].updated_at).getTime();
+      const capturedDt = new Date(capturedUpdated.get(id)).getTime();
+      expect(Math.abs(restoredDt - capturedDt)).toBeLessThan(1000); // 1s test overhead
+      expect(row[0].jtype).toBe('object');
+      // Archived state restored from backup (dedup-archived rows should go back to archived=false)
+      const archivedBool =
+        typeof row[0].archived === 'string' ? row[0].archived === 't' : !!row[0].archived;
+      expect(archivedBool).toBe(!!capturedArchived.get(id));
+    }
   });
 
   // ── BUG-2: Full coverage backup on re-run tests ──
