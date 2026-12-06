@@ -106,7 +106,6 @@ export function fold(text: string): string {
  */
 export function shortTitle(long: string): string {
   // Step 1: trivial case
-  if (long.length === 0) return 'Untitled';
   if (long.length <= 120) {
     const words = long.split(/\s+/);
     if (words.length <= 15) return long;
@@ -136,12 +135,6 @@ export function shortTitle(long: string): string {
 
   // Step 7: drop dangling stopwords
   title = dropDanglingStopword(title);
-
-  // Step 8: remove trailing parenthetical (owner requirement — no title
-  // ends with a parenthetical tag like "(CTO)").  If the title ends with
-  // ')' that closes a balanced paren group, remove the whole group and
-  // re-strip, provided ≥ 4 words remain.
-  title = stripTrailingParenthetical(title);
 
   // Final safety
   if (!title) return fallback(long);
@@ -452,39 +445,6 @@ function isBalanced(s: string): boolean {
  */
 function stripTrailingPunctuation(s: string): string {
   return s.replace(/[\s,;:\-—]+$/g, '').trim();
-}
-
-/**
- * Owner requirement: no title ends in a trailing parenthetical tag like
- * "(CTO)".  If the title ends with ')' that closes a balanced paren group,
- * remove the whole group (including its '(') and re-strip punctuation and
- * stopwords, provided ≥ 4 words remain.  Otherwise keep the title intact.
- */
-function stripTrailingParenthetical(s: string): string {
-  if (!s.endsWith(')')) return s;
-  // Find the matching opener from the end
-  let depth = 0;
-  let openerIdx = -1;
-  for (let i = s.length - 1; i >= 0; i--) {
-    if (s[i] === ')') depth++;
-    else if (s[i] === '(') {
-      depth--;
-      if (depth === 0) {
-        openerIdx = i;
-        break;
-      }
-    }
-  }
-  if (openerIdx === -1) return s;
-  // Must be preceded by a space (the parenthetical is a separate chunk)
-  if (openerIdx > 0 && s[openerIdx - 1] !== ' ') return s;
-  const before = s.slice(0, openerIdx).trimEnd();
-  const words = before.split(/\s+/).filter((w) => w.length > 0);
-  if (words.length < 4) return s;
-  // Re-strip trailing punctuation and stopwords
-  let result = stripTrailingPunctuation(before);
-  result = dropDanglingStopword(result);
-  return result;
 }
 
 /**

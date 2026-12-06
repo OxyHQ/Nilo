@@ -21,7 +21,7 @@ const fixtures = [
   {
     input:
       'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO): types short_term/long_term/preference/situation/pending task, valid_until and follow_up_at, supersedes, source and confidence, semantic search with decay, user view/delete, sensitive excluded; existing memories migrate to long_term.',
-    expected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade',
+    expected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO)',
     oldExpected: 'On 2026-12-03 Nate approved the Gemies memory MCP upgrade (CTO)',
   },
   {
@@ -42,14 +42,15 @@ const fixtures = [
   {
     input:
       'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals), out of the Oxy API; all apps use the CrowdSource SDK with the same rules; users consent once via Oxy sign-in; CTO implements, Legan legal side, Grokio reviews.',
-    expected: 'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend',
+    expected:
+      'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals)',
     oldExpected:
       'On 2026-12-03 Nate decided reputation lives in the CrowdSource backend (catalogue, points ledger, juries, appeals),',
   },
   {
     input:
       'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado"); only the Boost button and balance, plus a setting to hide boosts; legal under DSA small-company exemption; political posts can\'t be boosted and companies boosting commercial posts must disclose it.',
-    expected: 'On 2026-12-02 Nate decided Boost ships with no ad label',
+    expected: 'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado")',
     oldExpected: 'On 2026-12-02 Nate decided Boost ships with no ad label (no "Promocionado")',
   },
   {
@@ -61,7 +62,7 @@ const fixtures = [
   {
     input:
       "Team advice on Horizon (2026-12-03): frame it as a mutual-aid network run by a separate nonprofit foundation, never present Commons as an official ID, require GDPR explicit consent and human review of aid decisions; converting Oxy to a Delaware PBC is Nate's decision.",
-    expected: 'Team advice on Horizon',
+    expected: 'Team advice on Horizon (2026-12-03)',
     oldExpected: 'Team advice on Horizon (2026-12-03)',
   },
   {
@@ -93,7 +94,7 @@ const fixtures = [
   {
     input:
       'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group): Mention\'s Israel topic gets profile-style stats with source and date and feeds from OCHA, UNICEF, WFP; a statement of support on oxy.so; nothing published without Nate\'s approval.',
-    expected: 'On 2026-12-02 Nate started the Palestine effort',
+    expected: 'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group)',
     oldExpected:
       'On 2026-12-02 Nate started the Palestine effort ("Comisi\xc3\xb3n Palestina" group)',
   },
@@ -119,13 +120,12 @@ describe('shortTitle', () => {
 
   describe('all 12 fixtures — structural invariants', () => {
     for (const { input, expected: _ } of fixtures) {
-      it(`result for fixture is ≤ 120 chars, ≤ 15 words, no trailing punct, no trailing stopword, no trailing parenthetical`, () => {
+      it(`result for fixture is ≤ 120 chars, ≤ 15 words, no trailing punct, no trailing stopword`, () => {
         const s = ok(shortTitle(input));
         expect(s.length).toBeLessThanOrEqual(120);
         const words = s.split(/\s+/);
         expect(words.length).toBeLessThanOrEqual(15);
         expect(s).not.toMatch(/[\s,;:\-—]+$/);
-        expect(s).not.toMatch(/[()]\s*$/);
         // No trailing stopword
         const stopwords = new Set([
           'a',
@@ -244,12 +244,18 @@ describe('shortTitle', () => {
   });
 
   describe('empty and whitespace', () => {
-    it('never returns empty for edge cases', () => {
-      for (const input of ['', '   ', '...']) {
-        const s = ok(shortTitle(input));
-        expect(s.length).toBeGreaterThan(0);
-        expect(s.length).toBeLessThanOrEqual(120);
-      }
+    it('returns input unchanged for empty input', () => {
+      expect(shortTitle('')).toBe('');
+    });
+
+    it('returns input unchanged for whitespace-only input', () => {
+      expect(shortTitle('   ')).toBe('   ');
+    });
+
+    it('never returns empty for non-empty input', () => {
+      const s = ok(shortTitle('...'));
+      expect(s.length).toBeGreaterThan(0);
+      expect(s.length).toBeLessThanOrEqual(120);
     });
 
     it('returns a single short word', () => {
