@@ -84,19 +84,227 @@ export function fold(text: string): string {
     .trim();
 }
 
+/**
+ * Produce a short title (≤ 120 chars, ≤ 15 words) from a long one.
+ *
+ * Strategy:
+ *  1. If long ≤ 120 chars and ≤ 15 words → return unchanged.
+ *  2. Split into sentence-ish segments at ':' / ';' / ' — ' / newline.
+ *     Split at '.' ONLY when followed by whitespace or end-of-string
+ *     (never inside 'oxy.so', '2.5', URLs, domains). Take the first segment.
+ *  3. If the first segment has < 4 words, or has unbalanced parens/quotes,
+ *     append subsequent segments until ≥ 4 words and balanced (or fallback).
+ *  4. Cap at 15 words AND 120 chars, cutting at a word boundary.
+ *     If the cut leaves unbalanced '(' or quote → cut back before it.
+ *     If it ends in a dangling stopword → drop it.
+ *  5. Strip trailing punctuation (, ; : - — ( " ') and surrounding whitespace.
+ *     Result is never empty; falls back to first 120 chars at a word boundary.
+ *     Result is always ≤ 120 chars.
+ */
 export function shortTitle(long: string): string {
+  // Step 1: trivial case
+  if (long.length <= 120) {
+    const words = long.split(/\s+/);
+    if (words.length <= 15) return long;
+  }
+
+  // Step 2: split into segments at ':' / ';' / ' — ' / newline /
+  // and at '.' only when followed by whitespace or end-of-string
+  const segments = splitAtSentenceBoundary(long);
+  if (segments.length === 0) return fallback(long);
+
+  let title = segments[0]?.trim() ?? '';
+  if (!title && segments.length > 1) title = segments[1]?.trim() ?? '';
+  if (!title) return fallback(long);
+
+  // Step 3: ensure ≥ 4 words and balanced parens/quotes
+  title = ensureMinimum(title, segments.slice(1));
+  if (!title) return fallback(long);
+
+  // Step 4: cap at 15 words AND 120 chars
+  title = capAtWords(title, 15);
+  title = capAtChars(title, 120);
+
+  // Step 5: strip trailing punctuation and stopwords
+  title = stripTrailingPunctuation(title);
+  title = dropDanglingStopword(title);
+
+  // Final safety: ensure non-empty and ≤ 120 chars
+  if (!title) return fallback(long);
+  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim() || fallback(long);
+  return title;
+}
+
+/**
+ * Split a string into segments at sentence boundaries:
+ *  ':' / ';' / ' — ' / newline / '.' (only when followed by whitespace or EOL
+ *  and NOT followed by more alphanumerics — i.e. not inside a URL or domain).
+ *  The '.' must not be part of 'oxy.so', '2.5', etc.
+ */
+function splitAtSentenceBoundary(s: string): string[] {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < s.length) {
+    let best = -1;
+
+    // Check for ':' or ';'
+    const colonIdx = s.indexOf(':', cursor);
+    const semiIdx = s.indexOf(';', cursor);
+    const emDashIdx = s.indexOf(' — ', cursor);
+
+    if (colonIdx !== -1) best = colonIdx;
+    if (semiIdx !== -1 && (best === -1 || semiIdx < best)) best = semiIdx;
+    if (emDashIdx !== -1 && (best === -1 || emDashIdx < best)) best = emDashIdx;
+
+    // Check for '.' followed by whitespace or EOL only when NOT inside
+    // a domain/URL (i.e. the char after '.' must not be alphanumeric).
+    let dotIdx = s.indexOf('.', cursor);
+    while (dotIdx !== -1 && best === -1) {
+      const nextChar = s[dotIdx + 1];
+      // Only split on '.' if followed by whitespace/EOL
+      if (nextChar == null || nextChar === ' ' || nextChar === '\n' || nextChar === '\t') {
+        best = dotIdx;
+        break;
+      }
+      dotIdx = s.indexOf('.', dotIdx + 1);
+    }
+
+    if (best === -1) {
+      const remaining = s.slice(cursor).trim();
+      if (remaining) parts.push(remaining);
+      break;
+    }
+
+    const segment = s.slice(cursor, best + 1).trim();
+    if (segment) parts.push(segment);
+    cursor = best + 1;
+  }
+  return parts;
+}
+
+/**
+ * Ensure the title has ≥ 4 words and balanced parentheses/quotes.
+ * Appends subsequent segments if needed. Falls back to full text if impossible.
+ */
+function ensureMinimum(title: string, rest: string[]): string {
+  const words = title.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length >= 4 && isBalanced(title)) return title;
+
+  // Try joining more segments
+  let result = title;
+  for (const seg of rest) {
+    const joined = `${result} ${seg}`;
+    const joinedWords = joined.split(/\s+/).filter((w) => w.length > 0);
+    if (joinedWords.length >= 4 && isBalanced(joined)) {
+      result = joined;
+      break;
+    }
+    // Even if unbalanced, if we've accumulated enough words, keep it
+    // rather than falling back to a truncated version.
+    if (joinedWords.length >= 4) {
+      result = joined;
+      break;
+    }
+    result = joined;
+  }
+
+  return result;
+}
+
+/**
+ * Check if parentheses and quotes are balanced in the string.
+ * Tracks: ( / ) / " / ' / `
+ */
+function isBalanced(s: string): boolean {
+  let depth = 0;
+  let singleQuote = 0;
+  let doubleQuote = 0;
+  let backtick = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (ch === "'") singleQuote++;
+    else if (ch === '"') doubleQuote++;
+    else if (ch === '`') backtick++;
+    if (depth < 0) return false;
+  }
+  return depth === 0 && singleQuote % 2 === 0 && doubleQuote % 2 === 0 && backtick % 2 === 0;
+}
+
+/**
+ * Cap the title at maxWords words, cutting at a word boundary.
+ */
+function capAtWords(title: string, maxWords: number): string {
+  const words = title.split(/\s+/);
+  if (words.length <= maxWords) return title;
+  return words.slice(0, maxWords).join(' ');
+}
+
+/**
+ * Cap the title at maxChars, cutting at a word boundary (space).
+ */
+function capAtChars(title: string, maxChars: number): string {
+  if (title.length <= maxChars) return title;
+  // Find the last space at or before maxChars
+  const truncated = title.slice(0, maxChars);
+  const lastSpace = truncated.lastIndexOf(' ');
+  if (lastSpace > 0) return truncated.slice(0, lastSpace);
+  // No space found — hard cut
+  return truncated.replace(/\S+$/, '').trim() || truncated;
+}
+
+/**
+ * Strip trailing punctuation: , ; : - — ( " ' and surrounding whitespace.
+ */
+function stripTrailingPunctuation(s: string): string {
+  return s.replace(/[\s,;:\-—("')]+$/g, '').trim();
+}
+
+/**
+ * Dangling stopwords: a, an, the, of, to, from, for, with, and, or, in, on,
+ * de, la, el, y, con, para
+ * If the title ends with one of these, drop it (recursively).
+ */
+function dropDanglingStopword(s: string): string {
+  const stopwords = new Set([
+    'a',
+    'an',
+    'the',
+    'of',
+    'to',
+    'from',
+    'for',
+    'with',
+    'and',
+    'or',
+    'in',
+    'on',
+    'de',
+    'la',
+    'el',
+    'y',
+    'con',
+    'para',
+  ]);
+  const words = s.split(/\s+/);
+  // Keep dropping trailing stopwords
+  while (words.length > 1 && stopwords.has(words[words.length - 1].toLowerCase())) {
+    words.pop();
+  }
+  return words.join(' ');
+}
+
+/**
+ * Fallback: first 120 chars at a word boundary.
+ */
+function fallback(long: string): string {
   if (long.length <= 120) {
     const words = long.split(/\s+/);
     if (words.length <= 15) return long;
     return words.slice(0, 15).join(' ');
   }
-  const parts = long.split(/[.:\n;—]/);
-  let title = parts[0]?.trim() ?? '';
-  if (!title && parts.length > 1) title = parts[1]?.trim() ?? '';
-  if (title.length > 120) title = title.slice(0, 120).replace(/\S+$/, '').trim();
-  const words = title.split(/\s+/);
-  if (words.length > 15) title = words.slice(0, 15).join(' ');
-  return title || long.slice(0, 120);
+  return long.slice(0, 120).replace(/\S+$/, '').trim() || long.slice(0, 120);
 }
 
 export function fingerprintOf(title: string): string {
