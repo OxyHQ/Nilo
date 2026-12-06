@@ -1,5 +1,7 @@
 /**
  * Unit tests for lib/databases/system.ts: property names, visibility, etc.
+ *
+ * pgdb tests for reconcileMemoryTitle are in system.pgdb.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import { MEMORY_PROPERTY, memorySchema } from './system.js';
@@ -43,13 +45,11 @@ describe('memorySchema', () => {
 });
 
 describe('Default Memories view (addMemoriesView)', () => {
-  it('only hides Fingerprint, not Detail', async () => {
-    // Verify the claim that the default view only hides Fingerprint.
-    // read the source directly: addMemoriesView sets hiddenProperties to [MEMORY_PROPERTY.fingerprint].
-    // We can't import the private function, but we verify the system.ts constants.
+  it('only hides Fingerprint, not Detail', () => {
+    // The source at view-query.ts:556 sets hiddenProperties to
+    // [MEMORY_PROPERTY.fingerprint]. We confirm the constants match.
     expect(MEMORY_PROPERTY.fingerprint).toBe('memory_fingerprint');
     expect(MEMORY_PROPERTY.detail).toBe('memory_detail');
-    // The default view's hiddenProperties is [MEMORY_PROPERTY.fingerprint] only.
     // Detail is visible by default.
   });
 });

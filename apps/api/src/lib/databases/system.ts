@@ -12,7 +12,7 @@
  * lose the field without being told.
  */
 import { NOTE_COLORS, type NoteColor } from '@oxy.so/nilo-contracts';
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { PgHandle } from '../../db/client.js';
 import {
   type DatabaseProperty,
@@ -478,16 +478,23 @@ export async function ensureCalendarDatabase(
  */
 async function reconcileMemoryTitle(tx: PgHandle, record: DatabaseRecord): Promise<void> {
   const prop = record.propertiesSchema.properties.find((p) => p.id === MEMORY_PROPERTY.title);
-  if (!prop || prop.name === 'Memory') {
-    // No property or still the original name — rename it.
-    // (If the user already custom-renamed, prop.name !== 'Memory' and we leave it.)
+  if (prop && prop.name === 'Memory') {
     prop.name = 'Title';
     await tx
       .update(databases)
       .set({ propertiesSchema: record.propertiesSchema })
-      .where(eq(databases.id, record.id));
+      .where(
+        and(
+          eq(databases.id, record.id),
+          sql`properties_schema->'properties' @> '[{"id":"memory_title","name":"Memory"}]'`,
+        ),
+      );
+    // Refresh the local schema copy so the returned record is consistent.
+    const fresh = await findDatabaseById(tx, record.id);
+    if (fresh) {
+      record.propertiesSchema.properties = fresh.propertiesSchema.properties;
+    }
   }
-  // If prop.name is already 'Title' or something else the user set, do nothing.
 }
 
 /**
