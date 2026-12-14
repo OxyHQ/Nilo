@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { RiAddLine } from '@oxy.so/bloom/icons/RiAddLine';
 import { RiTimeLine } from '@oxy.so/bloom/icons/RiTimeLine';
-import { OxySignInButton, useOxy } from '@oxy.so/services/ui/client';
+import { useOxy } from '@oxy.so/services/ui/client';
 import { Button } from '@oxy.so/bloom/button';
 import { EmptyState } from '@oxy.so/bloom/empty-state';
 import { Loading } from '@oxy.so/bloom/loading';
@@ -14,6 +14,7 @@ import { ResponsiveGrid } from '@oxy.so/bloom/grid';
 import { PageHeader } from '@oxy.so/bloom/page-header';
 import { Screen, ScreenScrollView } from '@oxy.so/bloom/screen';
 import { useTranslation } from '@/hooks/useTranslation';
+import { SignedOutHome } from '@/components/home/signed-out-home';
 import { IconDisplay } from '@/components/page-chrome/icon-display';
 import { WorkspaceEmptyArt } from '@/components/workspace/WorkspaceEmptyArt';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
@@ -25,7 +26,8 @@ import type { Page } from '@/lib/types/pages';
 
 /**
  * Home, as in Notion: a greeting, the pages last visited (on any device; this
- * device's own while offline) and a way to start a new page. An empty workspace is asked for its first page.
+ * device's own while offline) and a way to start a new page. An empty workspace
+ * is asked for its first page; someone signed out gets `SignedOutHome`.
  */
 export default function HomePage() {
   const { t } = useTranslation();
@@ -47,18 +49,13 @@ export default function HomePage() {
     openNewPage({ workspaceId: currentWorkspaceId, parentId: null });
   };
 
-  if (!isAuthenticated || !currentWorkspaceId || isLoading || !hasPages) {
+  if (!isAuthenticated) return <SignedOutHome />;
+
+  if (!currentWorkspaceId || isLoading || !hasPages) {
     return (
       <Screen scroll="content" className="items-center justify-center px-6">
         <View className="w-full max-w-md">
-          {!isAuthenticated ? (
-            <EmptyState
-              illustration={<WorkspaceEmptyArt name="writing" />}
-              title={t('home.signInTitle')}
-              description={t('home.signInPrompt')}
-              footer={<OxySignInButton variant="contained" />}
-            />
-          ) : !currentWorkspaceId ? (
+          {!currentWorkspaceId ? (
             <EmptyState
               title={t('home.selectWorkspaceTitle')}
               description={t('home.selectWorkspace')}

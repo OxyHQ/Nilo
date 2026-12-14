@@ -19,10 +19,8 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { releaseDevice, signOutOfDevice } from '@/lib/account-boundary';
 import { useUnreadCount } from '@/lib/hooks/use-notifications';
 import { useWorkspaces, type Workspace } from '@/lib/hooks/use-workspaces';
+import { PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
-
-const TERMS_URL = 'https://oxy.so/company/transparency/policies/terms-of-service';
-const PRIVACY_URL = 'https://oxy.so/company/transparency/policies/privacy';
 
 function initial(name: string | undefined): string {
   return (name?.trim()[0] ?? '?').toUpperCase();
@@ -239,5 +237,3 @@ export function useAccountIdentity(): SidebarAccount | undefined {
     };
   }, [isAuthenticated, user, t, unreadCount, showBottomSheet, router, openSettings, signOut]);
 }
-
-export { PRIVACY_URL, TERMS_URL };

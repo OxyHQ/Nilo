@@ -1,0 +1,52 @@
+{
+  "title": "Nilo es tu espacio de trabajo para documentos, bases de datos e IA.",
+  "intro": "Nilo es el espacio de trabajo multiplataforma de Oxy para páginas, bloques, bases de datos con tipos, comentarios, compartición y colaboración en tiempo real. Inicia sesión para empezar a crear tu espacio de trabajo.",
+  "sections": {
+    "what": {
+      "heading": "¿Qué es Nilo?",
+      "body": "Nilo es un espacio de trabajo para documentos y bases de datos, creado por Oxy. Escribes páginas con bloques, guardas registros estructurados en bases de datos con tipos y trabajas en ambos con otras personas en tiempo real, con acciones de IA para tu propio texto."
+    },
+    "audience": {
+      "heading": "¿Para quién es Nilo?",
+      "body": "Nilo es para personas y equipos que quieren tener notas, planes y registros en un solo lugar. Cada cuenta tiene un espacio de trabajo personal. También puedes crear más espacios, invitar a miembros, agrupar sus páginas en espacios de equipo y dar acceso a invitados a páginas concretas."
+    },
+    "pages": {
+      "heading": "¿Cómo funcionan las páginas?",
+      "body": "Las páginas están hechas de bloques y se mantienen iguales para todas las personas que las tienen abiertas. Cuando dos personas escriben en un mismo bloque, ambas conservan sus palabras, y deshacer solo revierte tu propio cambio. Quienes pueden editar restauran versiones anteriores de una página."
+    },
+    "databases": {
+      "heading": "¿Cómo funcionan las bases de datos?",
+      "body": "Una base de datos tiene propiedades con tipo, y cada una de sus filas es una página. Las vistas filtran, ordenan, agrupan y presentan las filas como tabla, tablero, galería, lista, calendario, cronograma, formulario o gráfico. Las fórmulas y los rollups calculan valores a partir del contenido de las filas. Una base de datos puede estar dentro de una página o existir por sí sola."
+    },
+    "sharing": {
+      "heading": "¿Se pueden compartir y publicar páginas?",
+      "body": "Puedes comentar páginas y compartirlas con miembros o invitados con permiso de lectura, comentario o edición. También puedes publicar una página en la web y eliges si los buscadores pueden listarla. Un formulario recoge respuestas en una base de datos sin abrir la base de datos en sí. Una página se puede restringir, lo que la cierra, junto con sus subpáginas, a los miembros del espacio de equipo que no tienen acceso concedido."
+    },
+    "ai": {
+      "heading": "¿Qué hacen las acciones de IA?",
+      "body": "Mejoran tu redacción, corrigen ortografía y gramática, acortan o alargan el texto, lo simplifican, lo resumen o lo traducen. La respuesta se muestra primero y nada cambia hasta que decides usarla. También puedes preguntar a Alia, el asistente de Oxy, en una conversación aparte."
+    },
+    "search": {
+      "heading": "¿Cómo se busca, importa y exporta?",
+      "body": "La búsqueda recorre los títulos y el texto de las páginas, incluidas las frases entre comillas, y solo devuelve páginas que puedes abrir. Puedes importar archivos Markdown, HTML y CSV o una exportación de Notion, y exportar las páginas que puedes abrir como archivos Markdown o HTML, con las bases de datos como tablas."
+    },
+    "platforms": {
+      "heading": "¿En qué plataformas funciona Nilo?",
+      "body": "Nilo funciona en el navegador en nilo.so. La aplicación se compila desde un único código para web, Android e iOS, y las versiones de Android se publican como releases en GitHub. Las páginas guardadas en un dispositivo, como las que fijas o las abiertas recientemente, se pueden abrir sin conexión."
+    },
+    "signIn": {
+      "heading": "¿Cómo se inicia sesión?",
+      "body": "Inicias sesión con tu cuenta de Oxy, la misma que usas en las aplicaciones de Oxy, así que no hay que crear una contraseña aparte para Nilo. Oxy gestiona el inicio de sesión y tus espacios de trabajo pertenecen a esa cuenta. La persona que invitas abre el enlace de invitación e inicia sesión con su propia cuenta de Oxy para unirse."
+    },
+    "code": {
+      "heading": "¿Dónde está el código de Nilo?",
+      "body": "El código de Nilo es público en GitHub, en el repositorio OxyHQ/Nilo. Es código disponible (source-available) bajo la Breathe License 1.0, así que puedes leer cómo funciona el espacio de trabajo y seguir sus cambios a medida que se hacen."
+    }
+  },
+  "footer": {
+    "madeBy": "Nilo está creado por",
+    "privacy": "Privacidad",
+    "terms": "Términos",
+    "source": "Código fuente"
+  }
+}

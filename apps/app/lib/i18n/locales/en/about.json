@@ -1,0 +1,52 @@
+{
+  "title": "Nilo is your workspace for docs, databases, and AI.",
+  "intro": "Nilo is Oxy’s cross-platform workspace for pages, blocks, typed databases, comments, sharing, and real-time collaboration. Sign in to start building your workspace.",
+  "sections": {
+    "what": {
+      "heading": "What is Nilo?",
+      "body": "Nilo is a workspace for documents and databases, made by Oxy. You write pages out of blocks, keep structured records in typed databases, and work on both with other people in real time, with AI actions for your own text."
+    },
+    "audience": {
+      "heading": "Who is Nilo for?",
+      "body": "Nilo is for people and teams who want notes, plans and records in one place. Every account has a personal workspace. You can also create more workspaces, invite members, group their pages into teamspaces and let guests into single pages."
+    },
+    "pages": {
+      "heading": "How do pages work?",
+      "body": "Pages are made of blocks and stay the same for everyone who has them open. When two people type in one block, both keep their words, and undo takes back only your own change. Editors can restore previous versions of a page."
+    },
+    "databases": {
+      "heading": "How do databases work?",
+      "body": "A database has typed properties, and each of its rows is a page. Views filter, sort, group and lay out the rows as a table, board, gallery, list, calendar, timeline, form or chart. Formulas and rollups compute values from what the rows hold. A database can sit inside a page or stand on its own."
+    },
+    "sharing": {
+      "heading": "Can you share and publish pages?",
+      "body": "You can comment on pages and share them with members or guests as viewers, commenters or editors. You can also publish a page to the web, and you choose whether search engines may list it. A form collects answers into a database without opening up the database itself. A page can be restricted, which closes it and its subpages to teamspace members who were not given access."
+    },
+    "ai": {
+      "heading": "What can the AI actions do?",
+      "body": "They improve your writing, fix spelling and grammar, make text shorter or longer, simplify it, summarize it or translate it. The answer is shown first, and nothing changes until you choose to use it. You can also ask Alia, Oxy’s assistant, in a separate conversation."
+    },
+    "search": {
+      "heading": "How do you find, import and export your work?",
+      "body": "Search looks through page titles and text, including quoted phrases, and returns only pages you can open. You can import Markdown, HTML and CSV files or a Notion export, and export the pages you can open as Markdown or HTML files, with databases as tables."
+    },
+    "platforms": {
+      "heading": "Which platforms does Nilo run on?",
+      "body": "Nilo runs in the browser at nilo.so. The app is built from one codebase for the web, Android and iOS, and Android builds are published as releases on GitHub. Pages kept on a device, such as the ones you pin or opened recently, can be opened offline."
+    },
+    "signIn": {
+      "heading": "How does signing in work?",
+      "body": "You sign in with your Oxy account, the same account you use across Oxy apps, so there is no separate Nilo password to create. Oxy handles the sign-in, and your workspaces belong to that account. Someone you invite opens the invitation link and signs in with their own Oxy account to join."
+    },
+    "code": {
+      "heading": "Where is Nilo’s code?",
+      "body": "Nilo’s code is public on GitHub in the OxyHQ/Nilo repository. It is source-available under the Breathe License 1.0, so you can read how the workspace works and follow its changes as they are made."
+    }
+  },
+  "footer": {
+    "madeBy": "Nilo is made by",
+    "privacy": "Privacy",
+    "terms": "Terms",
+    "source": "Source code"
+  }
+}

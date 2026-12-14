@@ -36,9 +36,9 @@ describe('SEO prerender', () => {
   describe('HOME_BODY content', () => {
     it('renders the prerendered content with the correct id', () => {
       expect(source).toContain('id="static-home"');
-      expect(source).toContain('Nilo is your workspace for docs, databases, and AI.');
-      expect(source).toContain('Pages and real-time collaboration');
-      expect(source).toContain('Typed databases');
+      expect(source).toContain('about.title');
+      expect(source).toContain('about.sections');
+      expect(source).toContain('<footer>');
     });
 
     it('preserves the auto-remove script for non-root paths', () => {
@@ -72,7 +72,8 @@ describe('SEO prerender', () => {
     it('does not use user-agent sniffing', () => {
       expect(source).not.toContain('user-agent');
       expect(source).not.toContain('User-Agent');
-      expect(source).not.toContain('ua');
+      // The whole word: `inLanguage` has these letters too.
+      expect(source).not.toMatch(/\bua\b/i);
       // No conditional rendering based on crawler vs user
       expect(source).not.toMatch(/if.*bot/);
     });
