@@ -113,11 +113,46 @@ describe('home page', () => {
       .replace(/<[^>]+>/g, ' ')
       .split(/\s+/)
       .filter(Boolean);
-    expect(words.length).toBeGreaterThanOrEqual(150);
+    expect(words.join(' ').length).toBeGreaterThanOrEqual(3000);
+    expect(main).toContain('<h2>What is Nilo?</h2>');
+  });
+
+  test('says who makes it, with the legal pages and the source', async () => {
+    const html = await (await get('/')).text();
+    const footer = html.slice(html.indexOf('<footer>'), html.indexOf('</footer>'));
+    expect(footer).toContain('Nilo is made by <a href="https://oxy.so/">Oxy</a>.');
+    expect(footer).toContain('<a href="https://oxy.so/transparency/legal/privacy/">Privacy</a>');
+    expect(footer).toContain('<a href="https://oxy.so/transparency/legal/terms/">Terms</a>');
+    expect(footer).toContain('<a href="https://github.com/OxyHQ/Nilo">Source code</a>');
+  });
+
+  test('names Nilo as a brand of Oxy in its structured data', async () => {
+    const html = await (await get('/')).text();
     const jsonLd = /<script type="application\/ld\+json">(.*?)<\/script>/.exec(html)?.[1];
-    expect(
-      JSON.parse(jsonLd ?? '')['@graph'].map((node: { '@type': string }) => node['@type']),
-    ).toEqual(['Organization', 'WebSite', 'SoftwareApplication']);
+    const [oxy, nilo, website, app] = JSON.parse(jsonLd ?? '')['@graph'];
+    const oxyRef = { '@id': 'https://oxy.so/#organization' };
+    const niloRef = { '@id': 'https://nilo.so/#organization' };
+    expect(oxy).toEqual({
+      '@type': 'Organization',
+      ...oxyRef,
+      name: 'Oxy',
+      legalName: 'Oxy Platforms, Inc.',
+      url: 'https://oxy.so/',
+    });
+    expect(nilo).toMatchObject({
+      '@type': ['Organization', 'Brand'],
+      ...niloRef,
+      alternateName: 'Nilo by Oxy',
+      parentOrganization: oxyRef,
+      sameAs: ['https://github.com/OxyHQ/Nilo', 'https://oxy.so/apps/nilo/'],
+    });
+    expect(website.publisher).toEqual(niloRef);
+    expect(app.publisher).toEqual(oxyRef);
+    expect(app.brand).toEqual(niloRef);
+    const logo = Bun.file(`${import.meta.dir}/../apps/app/public/icon-512.png`);
+    const header = new DataView(await logo.slice(16, 24).arrayBuffer());
+    expect(nilo.logo.url).toBe('https://nilo.so/icon-512.png');
+    expect([header.getUint32(0), header.getUint32(4)]).toEqual([512, 512]);
   });
 
   test('a query string gets the canonical address and nothing else', async () => {
@@ -132,6 +167,19 @@ describe('home page', () => {
       /<loc>https:\/\/nilo\.so\/<\/loc>\s*<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/,
     );
     expect(await file('robots.txt')).toContain('Sitemap: https://nilo.so/sitemap.xml');
+  });
+
+  test('robots.txt states one policy per crawler, with Google-Extended allowed', async () => {
+    const robots = await Bun.file(`${import.meta.dir}/../apps/app/public/robots.txt`).text();
+    const agents = [...robots.matchAll(/^User-agent: (.*)$/gm)].map((match) => match[1]);
+    expect(agents).toEqual([...new Set(agents)]);
+    expect(robots).toContain(
+      'User-agent: *\nContent-Signal: search=yes,ai-train=no,use=reference\nAllow: /\n',
+    );
+    expect(robots).toContain('User-agent: Google-Extended\nAllow: /\n');
+    expect(robots).toContain('User-agent: GPTBot\nDisallow: /\n');
+    expect(agents).not.toContain('Baiduspider');
+    expect(agents).not.toContain('PetalBot');
   });
 });
 
