@@ -33,9 +33,9 @@ Use Bun for dependency and script execution.
 
 ```bash
 bun run lint
-bun run --filter @nilo/api test
+bun run typecheck
 NILO_TEST_DATABASE_URL=postgres://nilo:nilo@127.0.0.1:5439/postgres \
-  bun run --filter @nilo/api test:pgdb
+  bun run check   # what CI runs: lint, typecheck, every test suite and the gates
 bun run build:api
 EXPO_PUBLIC_API_URL=https://api.example.test bun run build:app
 ```
