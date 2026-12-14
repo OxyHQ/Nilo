@@ -21,7 +21,7 @@ import { useNiloSettings } from '@/components/settings/settings-provider';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useUnreadCount } from '@/lib/hooks/use-notifications';
 import { SIDEBAR_IN_FLOW_FROM } from '@/lib/sidebar-layout';
-import { PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
+import { HEALTH_PRIVACY_URL, PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
 import { useNewPageStore } from '@/lib/stores/new-page-store';
 import { useUIStore } from '@/lib/stores/ui-store';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
@@ -142,7 +142,7 @@ export function NiloShell({ children }: { children: React.ReactNode }) {
               >
                 {t('login.footerLink')}
               </Button>
-              <View className="mt-1 flex-row items-center justify-center gap-1">
+              <View className="mt-1 flex-row flex-wrap items-center justify-center gap-1">
                 <Button
                   appearance="plain"
                   size="xs"
@@ -151,6 +151,16 @@ export function NiloShell({ children }: { children: React.ReactNode }) {
                   onPress={() => void Linking.openURL(PRIVACY_URL)}
                 >
                   {t('sidebar.privacyPolicy')}
+                </Button>
+                <Text className="text-[10px] text-muted-foreground">·</Text>
+                <Button
+                  appearance="plain"
+                  size="xs"
+                  linkTone="secondary"
+                  underline="rest"
+                  onPress={() => void Linking.openURL(HEALTH_PRIVACY_URL)}
+                >
+                  {t('sidebar.healthPrivacy')}
                 </Button>
                 <Text className="text-[10px] text-muted-foreground">·</Text>
                 <Button

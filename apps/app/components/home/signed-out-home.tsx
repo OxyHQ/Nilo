@@ -8,12 +8,19 @@ import { H1, H2, Text } from '@oxy.so/bloom/typography';
 import { WorkspaceEmptyArt } from '@/components/workspace/WorkspaceEmptyArt';
 import { useTranslation } from '@/hooks/useTranslation';
 import about from '@/lib/i18n/locales/en/about.json';
-import { OXY_URL, PRIVACY_URL, SOURCE_URL, TERMS_URL } from '@/lib/public-links';
+import {
+  HEALTH_PRIVACY_URL,
+  OXY_URL,
+  PRIVACY_URL,
+  SOURCE_URL,
+  TERMS_URL,
+} from '@/lib/public-links';
 
 const SECTIONS = Object.keys(about.sections);
 
 const FOOTER_LINKS = [
   ['about.footer.privacy', PRIVACY_URL],
+  ['about.footer.healthPrivacy', HEALTH_PRIVACY_URL],
   ['about.footer.terms', TERMS_URL],
   ['about.footer.source', SOURCE_URL],
 ] as const;

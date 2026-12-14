@@ -8,7 +8,13 @@
  */
 import { escapeHtml } from '@oxy.so/nilo-contracts';
 import about from '../lib/i18n/locales/en/about.json';
-import { OXY_URL, PRIVACY_URL, SOURCE_URL, TERMS_URL } from '../lib/public-links';
+import {
+  HEALTH_PRIVACY_URL,
+  OXY_URL,
+  PRIVACY_URL,
+  SOURCE_URL,
+  TERMS_URL,
+} from '../lib/public-links';
 
 export const HOME_URL = 'https://nilo.so/';
 export const HOME_TITLE = 'Nilo — Workspace for docs, databases, and AI';
@@ -111,6 +117,7 @@ export const HOME_BODY = `<main id="static-home"><style>
   ),
   `<footer><p>${escapeHtml(about.footer.madeBy)} <a href="${OXY_URL}">Oxy</a>.</p><p>${[
     [about.footer.privacy, PRIVACY_URL],
+    [about.footer.healthPrivacy, HEALTH_PRIVACY_URL],
     [about.footer.terms, TERMS_URL],
     [about.footer.source, SOURCE_URL],
   ]
