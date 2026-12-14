@@ -130,12 +130,7 @@ export function withStart(v: PropertyValue, start: string | null): PropertyValue
  * Tomorrow, 3 days ago within a week, else as `short`.
  */
 export type DateDisplayFormat =
-  | 'full'
-  | 'short'
-  | 'month_day_year'
-  | 'day_month_year'
-  | 'iso'
-  | 'relative';
+  'full' | 'short' | 'month_day_year' | 'day_month_year' | 'iso' | 'relative';
 
 const DAY_MS = 86_400_000;
 

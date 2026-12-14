@@ -6,13 +6,7 @@
  */
 
 export type AiActionId =
-  | 'improve'
-  | 'fixSpelling'
-  | 'shorter'
-  | 'longer'
-  | 'simplify'
-  | 'summarize'
-  | 'translate';
+  'improve' | 'fixSpelling' | 'shorter' | 'longer' | 'simplify' | 'summarize' | 'translate';
 
 /** Languages a translation can go to, by their BCP 47 tag. */
 export const TRANSLATION_LANGUAGES = ['en', 'es', 'fr', 'de', 'pt', 'it', 'ja', 'zh'] as const;

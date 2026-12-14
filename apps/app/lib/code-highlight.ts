@@ -83,8 +83,7 @@ export function codeLanguage(value: unknown): CodeLanguageId {
 // ─────────────────────────────── the engine ───────────────────────────────
 
 type Classify =
-  | CodeTokenKind
-  | ((match: RegExpExecArray, before: readonly CodeToken[]) => CodeTokenKind);
+  CodeTokenKind | ((match: RegExpExecArray, before: readonly CodeToken[]) => CodeTokenKind);
 type Rule = readonly [RegExp, Classify];
 
 /** Runs of `source`, each rule tried in order at every position (rules are sticky). */

@@ -7,12 +7,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  * default to expanded.
  */
 export type SidebarSectionKey =
-  | 'favorites'
-  | 'private'
-  | 'shared'
-  | 'databases'
-  | 'templates'
-  | `teamspace:${string}`;
+  'favorites' | 'private' | 'shared' | 'databases' | 'templates' | `teamspace:${string}`;
 
 const MAX_RECENT_PAGES = 20;
 

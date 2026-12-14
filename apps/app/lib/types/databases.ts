@@ -49,16 +49,7 @@ export {
 } from '@oxy.so/nilo-contracts';
 
 export type SelectColor =
-  | 'default'
-  | 'gray'
-  | 'brown'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'red';
+  'default' | 'gray' | 'brown' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'pink' | 'red';
 
 export const SELECT_COLORS: readonly SelectColor[] = [
   'default',
@@ -151,14 +142,7 @@ export interface Database {
 export type SystemDatabaseKey = 'notes' | 'note_folders' | 'calendar';
 
 export type DatabaseViewType =
-  | 'table'
-  | 'board'
-  | 'gallery'
-  | 'list'
-  | 'calendar'
-  | 'timeline'
-  | 'form'
-  | 'chart';
+  'table' | 'board' | 'gallery' | 'list' | 'calendar' | 'timeline' | 'form' | 'chart';
 
 export type SortDirection = 'asc' | 'desc';
 

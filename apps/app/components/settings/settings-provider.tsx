@@ -12,13 +12,7 @@ import {
 } from 'react';
 
 export type SettingsPage =
-  | 'account'
-  | 'general'
-  | 'workspace'
-  | 'members'
-  | 'calendars'
-  | 'offline'
-  | 'feedback';
+  'account' | 'general' | 'workspace' | 'members' | 'calendars' | 'offline' | 'feedback';
 interface SettingsContextValue {
   open: (page?: SettingsPage) => void;
   close: () => void;

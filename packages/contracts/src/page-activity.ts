@@ -2,10 +2,7 @@ import type { DatabasePropertyType, DateFormat } from './databases';
 
 /** Persisted changes to one page, distinct from restorable content snapshots. */
 export type PageActivityKind =
-  | 'created'
-  | 'metadata_changed'
-  | 'properties_changed'
-  | 'content_edited';
+  'created' | 'metadata_changed' | 'properties_changed' | 'content_edited';
 
 /** Historical display schema only; never relation targets, formulas or actions. */
 export interface PageActivityProperty {

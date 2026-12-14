@@ -19,8 +19,7 @@ import {
 import { findLiveWorkspaceById, findMembership } from '../repositories/workspaces.js';
 
 export type Placement =
-  | { teamspaceId: string | null }
-  | { status: number; error: string; code: string };
+  { teamspaceId: string | null } | { status: number; error: string; code: string };
 
 export async function placeTopLevel(
   db: PgHandle,

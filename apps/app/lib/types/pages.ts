@@ -111,16 +111,7 @@ export type BlockType =
   | 'inline_database';
 
 export type BlockColor =
-  | 'default'
-  | 'gray'
-  | 'brown'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'blue'
-  | 'purple'
-  | 'pink'
-  | 'red';
+  'default' | 'gray' | 'brown' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'pink' | 'red';
 
 export const BLOCK_COLORS: readonly BlockColor[] = [
   'default',
