@@ -18,7 +18,7 @@
  *  - any Dockerfile `FROM oven/bun…` stage, `COPY --from=oven/bun…` or
  *    `ARG BUN_VERSION=` names another version (other than an older patch of
  *    the pinned minor, which warns), or names none (an untagged image is
- *    `latest`);
+ *    `latest`), or the trailing references disagree with each other;
  *  - no Dockerfile references oven/bun at all, so the check would measure
  *    nothing;
  *  - a workflow's setup-bun step does not read `bun-version-file: package.json`
@@ -80,9 +80,11 @@ export function checkBunPin(root: string): {
 } {
   const errors: string[] = [];
   const warnings: string[] = [];
+  const trailing = new Set<string>();
   /** An image on another bun: a warning when it trails the pin by patch releases, else an error. */
   const imageMismatch = (version: string, message: string) => {
     if (trailsByPatch(version, pinned as string)) {
+      trailing.add(version);
       warnings.push(
         `${message} Allowed until the image's own bump: it trails the pin by patch releases.`,
       );
@@ -137,6 +139,12 @@ export function checkBunPin(root: string): {
         );
       }
     });
+  }
+  // Trailing is one image on one older bun, not stages drifting apart.
+  if (trailing.size > 1) {
+    errors.push(
+      `the image's stages disagree (${[...trailing].sort().join(', ')}); every oven/bun reference must name the same bun.`,
+    );
   }
   if (imageReferences === 0) {
     errors.push(

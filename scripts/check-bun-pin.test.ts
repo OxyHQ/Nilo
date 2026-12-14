@@ -75,6 +75,15 @@ test('an image trailing the pin by patch releases warns and passes, until its ow
   expect(result.warnings.every((warning) => warning.includes('oven/bun:1.4.3-slim'))).toBe(true);
 });
 
+test('trailing stages that disagree with each other fail', () => {
+  const errors = errorsFor({
+    'package.json': JSON.stringify({ packageManager: 'bun@1.4.5' }),
+    'apps/api/Dockerfile': `${DOCKERFILE}\nFROM oven/bun:1.4.4-slim AS extra`,
+  });
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toContain('disagree (1.4.3, 1.4.4)');
+});
+
 test('an image stage on another bun fails, flags or no flags', () => {
   for (const line of [
     'FROM oven/bun:1.3.9-slim AS builder',
