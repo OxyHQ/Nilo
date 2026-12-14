@@ -14,10 +14,6 @@
       "!.github/scripts/reviewed-images.json"
     ]
   },
-  // Biome 2.6 added Markdown and YAML formatters. Neither was ever formatted here: the YAML
-  // formatter re-quotes every workflow string, and the docs are prose, not code.
-  "markdown": { "formatter": { "enabled": false } },
-  "yaml": { "formatter": { "enabled": false } },
   "css": { "parser": { "tailwindDirectives": true } },
   "linter": {
     "rules": {
