@@ -205,6 +205,17 @@ async function main(): Promise<void> {
   const run = start([SERVER], { DATABASE_URL: databaseUrl, PORT: String(port) }, 60_000);
   const live = await waitForLive(port, run, 20_000);
   check('server: boots and shuts down', live, `never answered /health/live on port ${port}`);
+  // Only the whole app shows that no router ahead of it asks a crawler to sign in.
+  if (live) {
+    const robots = await fetch(`http://127.0.0.1:${port}/robots.txt`);
+    const type = robots.headers.get('content-type') ?? '';
+    check(
+      'server: public robots.txt',
+      robots.status === 200 && type.startsWith('text/plain'),
+      `answered ${robots.status} ${type} without a session, expected 200 text/plain`,
+    );
+    console.log(`server: public robots.txt: ${robots.status} ${type}`);
+  }
   run.kill('SIGTERM');
   const outcome = await run.done;
   check('server: boots and shuts down', !outcome.timedOut, 'did not exit after SIGTERM', outcome);

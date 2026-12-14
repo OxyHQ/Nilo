@@ -14,6 +14,7 @@ import { isAbortError, isFatalError, isTransientNetworkError } from './lib/error
 
 // Routes
 import healthRouter from './routes/health.js';
+import robotsRouter from './routes/robots.js';
 import feedbackRouter from './routes/feedback.js';
 import notificationsRouter from './routes/notifications.js';
 import workspacesRouter from './routes/workspaces.js';
@@ -122,6 +123,9 @@ server.on('connection', (socket) => {
 
 startEcosystemActivity(() => server.listening);
 initSocket(server);
+
+// Public and first: no host, origin check, rate limit or session stands in front.
+app.use(robotsRouter);
 
 // The notes MCP server owns its raw body, its exact host, its OAuth challenge
 // and its origins: mounted before CORS and the body parser, so neither can
