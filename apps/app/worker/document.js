@@ -2,10 +2,13 @@
  * What the Worker writes into the app's one `index.html` for the home page: the
  * head a search engine and a link preview read, and the words readable before
  * (and without) the app. The export is a single page (`web.output: "single"`),
- * so it carries none of this itself. The words come from the README, `docs/`
- * and the app's own strings: change them there first.
+ * so it carries none of this itself. The words are the ones the app shows
+ * someone signed out (`lib/i18n/locales/en/about.json`), and their facts come
+ * from the README and `docs/`: change them there first.
  */
 import { escapeHtml } from '@oxy.so/nilo-contracts';
+import about from '../lib/i18n/locales/en/about.json';
+import { OXY_URL, PRIVACY_URL, SOURCE_URL, TERMS_URL } from '../lib/public-links';
 
 export const HOME_URL = 'https://nilo.so/';
 export const HOME_TITLE = 'Nilo — Workspace for docs, databases, and AI';
@@ -18,28 +21,46 @@ const meta = (attribute, name, content) =>
 
 export const CANONICAL = `<link rel="canonical" href="${HOME_URL}">`;
 
-const ORGANIZATION = { '@id': 'https://oxy.so/#organization' };
+const OXY = { '@id': 'https://oxy.so/#organization' };
+const NILO = { '@id': `${HOME_URL}#organization` };
 const JSON_LD = {
   '@context': 'https://schema.org',
   '@graph': [
-    { '@type': 'Organization', ...ORGANIZATION, name: 'Oxy', url: 'https://oxy.so/' },
+    {
+      '@type': 'Organization',
+      ...OXY,
+      name: 'Oxy',
+      legalName: 'Oxy Platforms, Inc.',
+      url: OXY_URL,
+    },
+    {
+      '@type': ['Organization', 'Brand'],
+      ...NILO,
+      name: 'Nilo',
+      alternateName: 'Nilo by Oxy',
+      url: HOME_URL,
+      logo: { '@type': 'ImageObject', url: `${HOME_URL}icon-512.png`, width: 512, height: 512 },
+      description: DESCRIPTION,
+      parentOrganization: OXY,
+      sameAs: [SOURCE_URL, `${OXY_URL}apps/nilo/`],
+    },
     {
       '@type': 'WebSite',
       '@id': `${HOME_URL}#website`,
       name: 'Nilo',
       url: HOME_URL,
-      description: DESCRIPTION,
-      publisher: ORGANIZATION,
+      inLanguage: 'en',
+      publisher: NILO,
     },
     {
       '@type': 'SoftwareApplication',
       '@id': `${HOME_URL}#app`,
       name: 'Nilo',
       url: HOME_URL,
-      description: DESCRIPTION,
       applicationCategory: 'BusinessApplication',
       operatingSystem: 'Web',
-      publisher: ORGANIZATION,
+      publisher: OXY,
+      brand: NILO,
     },
   ],
 };
@@ -69,29 +90,6 @@ export const HOME_HEAD = [
   `<script type="application/ld+json">${JSON.stringify(JSON_LD)}</script>`,
 ].join('');
 
-const SECTIONS = [
-  [
-    'Pages and real-time collaboration',
-    'Pages are made of blocks and stay the same for everyone who has them open. When two people type in one block, both keep their words, and undo takes back only your own change. Pages kept on a device can be opened offline.',
-  ],
-  [
-    'Typed databases',
-    'A database has typed properties, and each of its rows is a page. Views filter, sort, group and lay out the rows as a table, board, gallery, list, calendar, timeline, form or chart. Formulas and rollups compute values from what the rows hold.',
-  ],
-  [
-    'Comments and sharing',
-    'Comment on pages, share them with members or guests as viewers, commenters or editors, and publish a page to the web. You choose whether search engines may list a published page.',
-  ],
-  [
-    'AI actions on your text',
-    'Improve the writing, fix spelling and grammar, make text shorter or longer, simplify, summarize or translate. The answer is shown first, and nothing changes until you choose to use it.',
-  ],
-  [
-    'Search, history and export',
-    'Search page titles and text, including quoted phrases. Editors can restore previous versions of a page. Export the pages you can open as Markdown or HTML files, with databases as tables.',
-  ],
-];
-
 /**
  * Inside `#root`, so the app replaces it when it renders. The app's reset stops
  * the body scrolling, so this scrolls itself. The script removes it when the
@@ -103,10 +101,21 @@ export const HOME_BODY = `<main id="static-home"><style>
 #static-home h1{font-size:34px;line-height:1.15}
 #static-home h2{font-size:20px;margin-top:28px;margin-bottom:4px}
 @media (prefers-color-scheme:dark){#static-home{background:#100e09;color:#f9f3ea}}
+#static-home footer{margin-top:40px;padding-top:16px;border-top:1px solid}
+#static-home a{color:inherit}
 </style>${[
-  `<h1>${escapeHtml(DESCRIPTION)}</h1>`,
-  '<p>Nilo is Oxy’s cross-platform workspace for pages, blocks, typed databases, comments, sharing, and real-time collaboration. Sign in to start building your workspace.</p>',
-  ...SECTIONS.map(([title, text]) => `<h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p>`),
+  `<h1>${escapeHtml(about.title)}</h1>`,
+  `<p>${escapeHtml(about.intro)}</p>`,
+  ...Object.values(about.sections).map(
+    ({ heading, body }) => `<h2>${escapeHtml(heading)}</h2><p>${escapeHtml(body)}</p>`,
+  ),
+  `<footer><p>${escapeHtml(about.footer.madeBy)} <a href="${OXY_URL}">Oxy</a>.</p><p>${[
+    [about.footer.privacy, PRIVACY_URL],
+    [about.footer.terms, TERMS_URL],
+    [about.footer.source, SOURCE_URL],
+  ]
+    .map(([label, href]) => `<a href="${href}">${escapeHtml(label)}</a>`)
+    .join(' · ')}</p></footer>`,
 ].join(
   '',
 )}</main><script>if(location.pathname!=='/')document.getElementById('static-home').remove()</script>`;

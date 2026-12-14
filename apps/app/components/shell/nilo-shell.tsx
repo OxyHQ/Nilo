@@ -21,10 +21,11 @@ import { useNiloSettings } from '@/components/settings/settings-provider';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useUnreadCount } from '@/lib/hooks/use-notifications';
 import { SIDEBAR_IN_FLOW_FROM } from '@/lib/sidebar-layout';
+import { PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
 import { useNewPageStore } from '@/lib/stores/new-page-store';
 import { useUIStore } from '@/lib/stores/ui-store';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
-import { PRIVACY_URL, TERMS_URL, useAccountIdentity, useWorkspaceTeam } from './use-identities';
+import { useAccountIdentity, useWorkspaceTeam } from './use-identities';
 import { useSidebarTree } from './use-sidebar-tree';
 import { useOnboarding } from './use-onboarding';
 
