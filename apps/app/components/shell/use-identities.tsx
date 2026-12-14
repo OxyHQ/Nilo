@@ -8,6 +8,7 @@ import { RiFileTextLine } from '@oxy.so/bloom/icons/RiFileTextLine';
 import { RiLogoutBoxRLine } from '@oxy.so/bloom/icons/RiLogoutBoxRLine';
 import { RiNotification3Line } from '@oxy.so/bloom/icons/RiNotification3Line';
 import { RiSettings3Line } from '@oxy.so/bloom/icons/RiSettings3Line';
+import { RiHeartPulseLine } from '@oxy.so/bloom/icons/RiHeartPulseLine';
 import { RiShieldCheckLine } from '@oxy.so/bloom/icons/RiShieldCheckLine';
 import { RiUserLine } from '@oxy.so/bloom/icons/RiUserLine';
 import type { SidebarAccount, SidebarAvatar, SidebarTeam } from '@oxy.so/bloom/sidebar';
@@ -19,7 +20,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { releaseDevice, signOutOfDevice } from '@/lib/account-boundary';
 import { useUnreadCount } from '@/lib/hooks/use-notifications';
 import { useWorkspaces, type Workspace } from '@/lib/hooks/use-workspaces';
-import { PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
+import { HEALTH_PRIVACY_URL, PRIVACY_URL, TERMS_URL } from '@/lib/public-links';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
 
 function initial(name: string | undefined): string {
@@ -218,6 +219,12 @@ export function useAccountIdentity(): SidebarAccount | undefined {
               label: t('sidebar.privacyPolicy'),
               icon: RiShieldCheckLine,
               onPress: () => void Linking.openURL(PRIVACY_URL),
+            },
+            {
+              key: 'health-privacy',
+              label: t('sidebar.healthPrivacy'),
+              icon: RiHeartPulseLine,
+              onPress: () => void Linking.openURL(HEALTH_PRIVACY_URL),
             },
           ],
         },
