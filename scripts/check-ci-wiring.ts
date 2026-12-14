@@ -7,7 +7,9 @@
  *  - a workspace script named `test`, `test:*`, `check`, `check:*` or
  *    `typecheck` (other than the interactive `:watch` and the `:coverage`
  *    variant) is not invoked by `.github/workflows/ci.yml` — `bun run <name>`
- *    at the root, `bun run --filter <package> <name>` in a workspace;
+ *    at the root, `bun run --filter <package> <name>` in a workspace — either
+ *    in the workflow itself or in a root script CI reaches (CI runs
+ *    `bun run check`, which runs the rest through the root scripts);
  *  - a tracked `*.test.*` file outside the trees a runner owns (below) is not
  *    named by any root script, so no runner reaches it;
  *  - the command that runs an owned tree's runner is not invoked by CI;
@@ -49,18 +51,38 @@ interface Manifest {
 
 const readJson = (path: string): Manifest => JSON.parse(readFileSync(path, 'utf8'));
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const runs = (text: string, command: string) =>
+  new RegExp(`(^|[\\s;&|(])${escapeRegExp(command)}($|[\\s;&|)])`, 'mu').test(text);
 
-export function checkCiWiring(root: string): { errors: string[]; summary: string } {
-  const errors: string[] = [];
-  const workflow = readFileSync(join(root, WORKFLOW), 'utf8')
+/**
+ * Everything CI runs, as text: the workflow (comment lines dropped) plus the
+ * body of every root script it reaches with `bun run <name>`, followed
+ * transitively. A root script nothing in CI reaches adds nothing.
+ */
+export function ciCommands(workflowText: string, rootScripts: Record<string, string>): string {
+  let text = workflowText
     .split('\n')
     .filter((line) => !line.trim().startsWith('#'))
     .join('\n');
-  const invoked = (command: string) =>
-    new RegExp(`(^|[\\s;&|(])${escapeRegExp(command)}($|[\\s;&|)])`, 'mu').test(workflow);
+  const reached = new Set<string>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, body] of Object.entries(rootScripts)) {
+      if (reached.has(name) || !runs(text, `bun run ${name}`)) continue;
+      reached.add(name);
+      text += `\n${body}`;
+      grew = true;
+    }
+  }
+  return text;
+}
 
+export function checkCiWiring(root: string): { errors: string[]; summary: string } {
+  const errors: string[] = [];
   const rootManifest = readJson(join(root, 'package.json'));
   const rootScripts = rootManifest.scripts ?? {};
+  const workflow = ciCommands(readFileSync(join(root, WORKFLOW), 'utf8'), rootScripts);
+  const invoked = (command: string) => runs(workflow, command);
   let scriptCount = 0;
 
   for (const [manifestPath, prefix] of [
@@ -100,10 +122,10 @@ export function checkCiWiring(root: string): { errors: string[]; summary: string
   }
 
   // Vacuity floors: today's counts. Raise them when adding; never lower them to pass.
-  if (scriptCount < 14)
-    errors.push(`found only ${scriptCount} test/check/typecheck script(s); expected 14+`);
-  if (outside.length < 2)
-    errors.push(`found only ${outside.length} root test file(s); expected 2+`);
+  if (scriptCount < 17)
+    errors.push(`found only ${scriptCount} test/check/typecheck script(s); expected 17+`);
+  if (outside.length < 4)
+    errors.push(`found only ${outside.length} root test file(s); expected 4+`);
 
   return {
     errors,

@@ -7,11 +7,18 @@
  * CI tested with. The image's `--frozen-lockfile` install then either fails in
  * the deploy, or passes on a bun nobody tested.
  *
+ * The production image is the one exception, and only backwards by patch
+ * releases: it is digest-pinned and moving it is a deploy change (a new digest
+ * and a reviewed-image re-pin; oxy docs/engineering/standards.md), so after an
+ * org-wide bump it may run an OLDER patch of the same minor until its own
+ * bump, with a warning naming it. bun.lock's format is stable across patches.
+ *
  * This fails when:
  *  - `packageManager` is not `bun@<x.y.z>`;
  *  - any Dockerfile `FROM oven/bun…` stage, `COPY --from=oven/bun…` or
- *    `ARG BUN_VERSION=` names another version, or names none (an untagged
- *    image is `latest`);
+ *    `ARG BUN_VERSION=` names another version (other than an older patch of
+ *    the pinned minor, which warns), or names none (an untagged image is
+ *    `latest`), or the trailing references disagree with each other;
  *  - no Dockerfile references oven/bun at all, so the check would measure
  *    nothing;
  *  - a workflow's setup-bun step does not read `bun-version-file: package.json`
@@ -59,8 +66,32 @@ function bunVersionOfTag(tag: string | undefined): string {
 
 const unquote = (value: string) => value.trim().replace(/^(['"])(.*)\1$/u, '$2');
 
-export function checkBunPin(root: string): { errors: string[]; summary: string } {
+/** `1.4.3` trails `1.4.5`: the same major and minor, an older patch. */
+function trailsByPatch(image: string, pinned: string): boolean {
+  const a = /^(\d+)\.(\d+)\.(\d+)$/u.exec(image);
+  const b = /^(\d+)\.(\d+)\.(\d+)$/u.exec(pinned);
+  return !!a && !!b && a[1] === b[1] && a[2] === b[2] && Number(a[3]) < Number(b[3]);
+}
+
+export function checkBunPin(root: string): {
+  errors: string[];
+  warnings: string[];
+  summary: string;
+} {
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const trailing = new Set<string>();
+  /** An image on another bun: a warning when it trails the pin by patch releases, else an error. */
+  const imageMismatch = (version: string, message: string) => {
+    if (trailsByPatch(version, pinned as string)) {
+      trailing.add(version);
+      warnings.push(
+        `${message} Allowed until the image's own bump: it trails the pin by patch releases.`,
+      );
+    } else {
+      errors.push(message);
+    }
+  };
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
     packageManager?: unknown;
   };
@@ -70,6 +101,7 @@ export function checkBunPin(root: string): { errors: string[]; summary: string }
       errors: [
         'root package.json must pin `packageManager` as bun@<x.y.z>; without it nothing else can be checked.',
       ],
+      warnings: [],
       summary: '',
     };
   }
@@ -92,7 +124,8 @@ export function checkBunPin(root: string): { errors: string[]; summary: string }
             `${where} builds on oven/bun:${tag}; spell the version literally so it can be checked against bun@${pinned}.`,
           );
         } else if (bunVersionOfTag(tag) !== pinned) {
-          errors.push(
+          imageMismatch(
+            bunVersionOfTag(tag),
             `${where} uses oven/bun:${tag ?? '(untagged = latest)'}, but package.json pins bun@${pinned}. ` +
               'The image must run the bun that wrote bun.lock and that CI tests with.',
           );
@@ -100,11 +133,18 @@ export function checkBunPin(root: string): { errors: string[]; summary: string }
       }
       const argument = /^ARG\s+BUN_VERSION=(\S+)/iu.exec(line);
       if (argument && unquote(argument[1]) !== pinned) {
-        errors.push(
+        imageMismatch(
+          unquote(argument[1]),
           `${where} defaults BUN_VERSION to ${argument[1]}, but package.json pins bun@${pinned}.`,
         );
       }
     });
+  }
+  // Trailing is one image on one older bun, not stages drifting apart.
+  if (trailing.size > 1) {
+    errors.push(
+      `the image's stages disagree (${[...trailing].sort().join(', ')}); every oven/bun reference must name the same bun.`,
+    );
   }
   if (imageReferences === 0) {
     errors.push(
@@ -155,6 +195,7 @@ export function checkBunPin(root: string): { errors: string[]; summary: string }
 
   return {
     errors,
+    warnings,
     summary:
       `bun@${pinned} is the one pin: ${imageReferences} oven/bun image reference(s) and ` +
       `${setupSteps} setup-bun step(s) agree with it.`,
@@ -162,7 +203,8 @@ export function checkBunPin(root: string): { errors: string[]; summary: string }
 }
 
 if (import.meta.main) {
-  const { errors, summary } = checkBunPin(join(import.meta.dir, '..'));
+  const { errors, warnings, summary } = checkBunPin(join(import.meta.dir, '..'));
+  for (const warning of warnings) console.warn(`::warning::${warning}`);
   if (errors.length > 0) {
     for (const error of errors) console.error(`::error::${error}`);
     process.exit(1);

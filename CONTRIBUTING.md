@@ -64,11 +64,10 @@ instance. Note that this is `bun run --filter ... test`, which runs the
 package's Vitest script, and not `bun test`, which would start Bun's own
 unrelated test runner.
 
-CI runs the following on every pull request, and each line runs locally as written:
+CI runs the following on every pull request, and each line runs locally as written (`check` needs `NILO_TEST_DATABASE_URL`):
 
 ```bash
-bun run lint
-bun run --filter @nilo/api test
+bun run check
 bun run build:api
 ```
 

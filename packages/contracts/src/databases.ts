@@ -302,14 +302,7 @@ export function withoutGroupKeys<C extends object>(config: C): C | null {
 
 /** How a property's rows are grouped: by option, by date, by text or user id, checked, or by number range. */
 export type GroupKind =
-  | 'option'
-  | 'list_option'
-  | 'date'
-  | 'text'
-  | 'people'
-  | 'user'
-  | 'checkbox'
-  | 'number';
+  'option' | 'list_option' | 'date' | 'text' | 'people' | 'user' | 'checkbox' | 'number';
 
 export function groupKind(type: DatabasePropertyType): GroupKind | null {
   if (!isGroupableType(type)) return null;

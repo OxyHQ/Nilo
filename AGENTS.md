@@ -5,23 +5,25 @@ Oxy's document and database workspace: Expo app (`apps/app`), Express API
 
 ## Commands
 
+| Command | Does |
+|---|---|
+| `bun run lint` | Read-only style and lint checks. |
+| `bun run format` | Writes formatting. |
+| `bun run typecheck` | Type checks. |
+| `bun run test` | Tests. |
+| `bun run check` | What CI runs: lint, typecheck and test together, never modifying files. |
+
+`test` and `check` need `NILO_TEST_DATABASE_URL=postgres://nilo:nilo@127.0.0.1:5439/postgres`;
+`apps/api/docker-compose.postgres.yml` starts the test Postgres.
+
 ```bash
 bun install
 bun run dev                     # api + app; or dev:api / dev:app
-bun run lint                    # Biome; fix with bun run lint:fix
-bun run --filter @nilo/api typecheck
-bun run --filter @nilo/api test
-bun run --filter @nilo/api test:bun    # same suite under Bun, the production runtime
-NILO_TEST_DATABASE_URL=postgres://nilo:nilo@127.0.0.1:5439/postgres \
-  bun run --filter @nilo/api test:pgdb
-bun run --filter @nilo/app test
-bun run test:worker
-bun run check:ci-wiring && bun run check:bun-pin
+bun run lint:fix                # Biome's fixes
+bun run --filter @nilo/api test # one suite; also test:bun (under Bun) and test:pgdb
 bun run build:api
 EXPO_PUBLIC_API_URL=https://api.example.test bun run build:app
 ```
-
-`apps/api/docker-compose.postgres.yml` starts the test Postgres.
 
 ## Map
 
@@ -36,7 +38,7 @@ EXPO_PUBLIC_API_URL=https://api.example.test bun run build:app
 - Lists use the shared `{ items, nextCursor }` shape: [API conventions](https://github.com/OxyHQ/oxy/blob/main/docs/engineering/api-conventions.md).
 - Id shapes and migrations follow [Postgres and Drizzle](https://github.com/OxyHQ/oxy/blob/main/docs/postgres-and-drizzle.md).
 - First-party never asks people for permissions: this app acts for a person with `actingFor` on what oxy's first-party registry declares (oxy ADR 0066); permissions, scopes and consent are only for third parties.
-- Biome is the only formatter and linter (no ESLint, no Prettier); CI runs `biome ci .`.
+- Biome is the only formatter and linter (no ESLint, no Prettier).
 
 ## Boundaries
 
@@ -55,12 +57,12 @@ Details: [inference boundary](docs/agent-rules/inference-boundary.md).
 - API change: `typecheck`, `test`, and `test:pgdb` when SQL or migrations changed.
 - App change: `bun run --filter @nilo/app test` and `bun run lint`.
 - Scripts, workflows or boot code: `check:ci-wiring`, `check:api-entrypoints` (needs `NILO_TEST_DATABASE_URL`).
-- Done means lint and the relevant tests pass and the inference boundary tests are untouched. Rules for CI wiring: [build and CI](docs/agent-rules/build-and-ci.md).
+- Done means `bun run check` passes (or lint and the relevant tests) and the inference boundary tests are untouched. Rules for CI wiring: [build and CI](docs/agent-rules/build-and-ci.md).
 
 ## Pull requests
 
 - Commit manifest and `bun.lock` together; keep formatting-only commits separate (`.git-blame-ignore-revs`).
-- Deploy and migration commands: `docs/deployment.md`. CI is the gate: `bun run check:ci-wiring` ensures every test script runs there.
+- Deploy and migration commands: `docs/deployment.md`. CI is the gate: it runs `bun run check`, and `check:ci-wiring` ensures every test script is reached from it.
 
 ## Secrets
 

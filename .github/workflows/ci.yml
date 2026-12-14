@@ -163,11 +163,6 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # Fails on a second copy of a package the Oxy packages share (zod among
-      # them) or a native peer of the installed services the app does not declare.
-      - name: Oxy dependency health (oxy-doctor)
-        run: bun run doctor:oxy
-
       - name: Verify Android device session module autolinking
         run: |
           node -e '
@@ -186,101 +181,36 @@ jobs:
             --require-source=SharedDeviceSessionSweep.kt \
             --require-source=OxyDeviceSessionStore.kt
 
-      - name: Lint (Biome)
-        run: bunx biome ci .
-
-      # Translation keys follow ADR 0055: nested identifier segments under a
-      # namespace, every locale shaped like English. Missing translations warn.
-      - name: Translation keys (ADR 0055)
-        run: bun run i18n:check
-
-      # Every workspace typechecks; neither the API's bun build nor the Expo
-      # export runs tsc, so without these a type error ships silently.
-      - name: Typecheck the API
-        run: bun run --filter @nilo/api typecheck
-      - name: Typecheck the app
-        run: bun run --filter @nilo/app typecheck
-      - name: Typecheck the published contracts
-        run: bun run --filter @oxy.so/nilo-contracts typecheck
-      - name: Typecheck the Nilo SDK
-        run: bun run --filter @oxy.so/nilo typecheck
-
-      # Every Oxy app shares one Postgres: a new migration may not hold a lock
-      # that stalls a hot table (NOT VALID foreign keys validated later, hot-table
-      # DDL alone in its migration). The rules are @oxy.so/db's; the baseline and
-      # hot tables are in apps/api's db:check-locks script.
-      - name: Verify every new migration keeps its locks short
-        run: bun run --filter @nilo/api db:check-locks
-
-      # `packageManager` is the one bun pin. Every setup-bun here reads it, but
-      # apps/api/Dockerfile's `FROM oven/bun:<ver>` is a literal; this fails
-      # when the image (or a workflow) runs a different bun from the one that
-      # wrote bun.lock.
-      - name: Check the bun pin
-        run: bun run check:bun-pin
-
-      # Every `test*`/`check*` script in any package.json is run by this
-      # workflow, and every test file outside the API's vitest tree is named by
-      # one — `test:worker` once passed for months with no workflow running it.
-      - name: Check every test and check script is run by CI
-        run: bun run check:ci-wiring
-
-      # The Cloudflare Worker that serves the web app (apps/app/worker, the
-      # `main` of apps/app/wrangler.toml). Its tests are bun tests outside
-      # either app's suite, so no other step runs them.
-      - name: Run web worker tests
-        run: bun run test:worker
-
-      - name: Run API tests
-        run: bun run --filter @nilo/api test
-
-      # Production runs the API on Bun (apps/api/Dockerfile), so the same unit
-      # suite also runs under Bun's runtime and test runner, not only under
-      # vitest on Node. The *.pgdb suite stays on vitest: several of its files
-      # rely on vitest-only APIs (vi.hoisted, `.rejects.toSatisfy`, thenables
-      # under `.resolves`); the image smoke below covers Postgres under Bun.
-      - name: Run API tests under Bun
-        run: bun run --filter @nilo/api test:bun
-
-      - name: Run API tests against PostgreSQL
+      # `bun run check` is the whole gate, the same command a person runs, in
+      # this order (package.json):
+      #  - oxy-doctor: fails on a second copy of a package the Oxy packages
+      #    share (zod among them) or an undeclared native peer of services;
+      #  - lint (Biome) and translation keys (ADR 0055: nested identifier
+      #    segments, every locale shaped like English);
+      #  - typecheck: every workspace. Neither the API's bun build nor the Expo
+      #    export runs tsc, so without it a type error ships silently;
+      #  - migration locks: every Oxy app shares one Postgres, so a new
+      #    migration may not hold a lock that stalls a hot table (rules from
+      #    @oxy.so/db, baseline and hot tables in apps/api's db:check-locks);
+      #  - check:bun-pin: `packageManager` is the one bun pin (see the script
+      #    for the production image);
+      #  - check:ci-wiring: every test/check script is reached from here, and
+      #    every test file outside a runner's tree is named by one;
+      #  - test: the web worker's bun tests, the API's unit suite under vitest
+      #    and under Bun (production runs the API on Bun; the *.pgdb suite stays
+      #    on vitest for its vitest-only APIs), the API against PostgreSQL, the
+      #    app, the SDK and the end-to-end editing tests against PostgreSQL;
+      #  - check:api-entrypoints: builds the API and runs it under bun with boot
+      #    forced to fail (an uncaught exception at boot once exited 0), with a
+      #    real boot and clean shutdown as the control;
+      #  - validate:reviewed-image: the reviewed-image gate and base-image
+      #    digest bump fixture tests, then the production image's build inputs
+      #    against .github/scripts/reviewed-images.json (the deploy refuses a
+      #    mismatch, so catching it here keeps main deployable).
+      - name: Check (bun run check)
         env:
           NILO_TEST_DATABASE_URL: postgres://nilo:nilo@127.0.0.1:5439/postgres
-        run: bun run --filter @nilo/api test:pgdb
-
-      # Builds the API and EXECUTES the built artefact under bun — the
-      # image's runtime and command — with boot forced to fail, asserting a
-      # non-zero exit, plus a real boot and clean shutdown as the control. An
-      # uncaught exception at boot once exited 0, which reads as success.
-      - name: The built API exits non-zero when boot fails
-        env:
-          NILO_TEST_DATABASE_URL: postgres://nilo:nilo@127.0.0.1:5439/postgres
-        run: bun run check:api-entrypoints
-
-      # The production image's build inputs (Dockerfile, context, target and
-      # both .dockerignore files) must match the one reviewed pin in
-      # .github/scripts/reviewed-images.json. The deploy refuses to build on a
-      # mismatch, so catching it here is what stops a merge from stranding
-      # main undeployable. The fixture tests run first so a green check means
-      # the gate can fail, not that it stopped looking.
-      - name: Prove the reviewed-image gate can fail
-        run: python3 -B -m unittest discover -s .github/scripts -p test_reviewed_image.py
-      - name: Prove the base-image digest bump rewrites and re-pins
-        run: python3 -B -m unittest discover -s .github/scripts -p test_bump_base_digests.py
-      - name: Verify the production image's build inputs are reviewed
-        run: python3 -B .github/scripts/reviewed-image.py check
-
-      - name: Run app tests
-        run: bun run --filter @nilo/app test
-
-      # `@oxy.so/nilo`, the client other Oxy apps call Nilo with. Its unit
-      # tests run here; e2e/calendar-sdk.test.ts runs it against the real API.
-      - name: Run SDK tests
-        run: bun run --filter @oxy.so/nilo test
-
-      - name: Run end-to-end editing tests against PostgreSQL
-        env:
-          NILO_TEST_DATABASE_URL: postgres://nilo:nilo@127.0.0.1:5439/postgres
-        run: bun run test:e2e
+        run: bun run check
 
   # lint-and-test's hosted twin in the Seldon race: the same name, services and steps.
   lint-and-test-hosted:

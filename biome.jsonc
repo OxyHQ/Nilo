@@ -1,0 +1,49 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "extends": ["@oxy.so/doctor/biome"],
+  // Only Nilo's exceptions below; everything else is the shared base.
+  "files": {
+    // Appended to the base's list (Biome 2.6 concatenates `files.includes`).
+    "includes": [
+      // Audit evidence: records bind source and logs by hash, so they stay byte-identical.
+      "!docs/audits",
+      // An exported Lottie animation, data rather than source.
+      "!apps/app/assets/loader-three-dots.json",
+      // The reviewed-image pin read by .github/scripts/reviewed-image.py; a reviewed
+      // artefact, not source, rewritten only by its `pin` command.
+      "!.github/scripts/reviewed-images.json"
+    ]
+  },
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": {
+    "rules": {
+      "correctness": {
+        "useHookAtTopLevel": "error",
+        // New in Biome 2.6; baselined at the bump, tighten in a follow-up
+        "noComponentHookFactories": "warn",
+        // New in Biome 2.6; baselined at the bump, tighten in a follow-up
+        "noReactNativeRawText": "warn"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/app/**"],
+      "plugins": ["./biome-plugins/expo-env-vars.grit"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@oxy.so/services": "The root entry registers every Oxy account screen at import, which puts them in first paint (the web export has no async routes). Import from '@oxy.so/services/ui/client' (or a type from '@oxy.so/services/ui'); open the account dialog with useOxy().openAccountDialog."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

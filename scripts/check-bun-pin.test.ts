@@ -59,19 +59,37 @@ test('packageManager must be an exact bun pin', () => {
   }
 });
 
-test('packageManager moving without the image fails', () => {
-  const errors = errorsFor({ 'package.json': JSON.stringify({ packageManager: 'bun@1.4.4' }) });
+test('packageManager moving a minor without the image fails', () => {
+  const errors = errorsFor({ 'package.json': JSON.stringify({ packageManager: 'bun@1.5.0' }) });
   // Both image stages, and nothing about the workflow, which reads the pin.
   expect(errors).toHaveLength(2);
   expect(errors.every((error) => error.includes('oven/bun:1.4.3-slim'))).toBe(true);
 });
 
+test('an image trailing the pin by patch releases warns and passes, until its own bump', () => {
+  const result = checkBunPin(
+    repository({ 'package.json': JSON.stringify({ packageManager: 'bun@1.4.5' }) }),
+  );
+  expect(result.errors).toEqual([]);
+  expect(result.warnings).toHaveLength(2);
+  expect(result.warnings.every((warning) => warning.includes('oven/bun:1.4.3-slim'))).toBe(true);
+});
+
+test('trailing stages that disagree with each other fail', () => {
+  const errors = errorsFor({
+    'package.json': JSON.stringify({ packageManager: 'bun@1.4.5' }),
+    'apps/api/Dockerfile': `${DOCKERFILE}\nFROM oven/bun:1.4.4-slim AS extra`,
+  });
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toContain('disagree (1.4.3, 1.4.4)');
+});
+
 test('an image stage on another bun fails, flags or no flags', () => {
   for (const line of [
-    'FROM oven/bun:1.4.2-slim AS builder',
+    'FROM oven/bun:1.3.9-slim AS builder',
     'FROM --platform=linux/arm64 oven/bun:1.5.0 AS builder',
-    'FROM oven/bun:1.4.2@sha256:0000 AS builder',
-    'COPY --from=oven/bun:1.4.2-alpine /usr/local/bin/bun /usr/local/bin/bun',
+    'FROM oven/bun:1.4.4@sha256:0000 AS builder',
+    'COPY --from=oven/bun:2.4.2-alpine /usr/local/bin/bun /usr/local/bin/bun',
   ]) {
     expect(errorsFor({ 'apps/api/Dockerfile': `${DOCKERFILE}\n${line}` })).toHaveLength(1);
   }
@@ -89,7 +107,7 @@ test('a pinned digest and a matching ARG pass', () => {
 });
 
 test('an ARG BUN_VERSION default on another bun fails', () => {
-  expect(errorsFor({ 'apps/api/Dockerfile': `ARG BUN_VERSION=1.4.2\n${DOCKERFILE}` })).toHaveLength(
+  expect(errorsFor({ 'apps/api/Dockerfile': `ARG BUN_VERSION=1.4.4\n${DOCKERFILE}` })).toHaveLength(
     1,
   );
 });
