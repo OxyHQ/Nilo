@@ -124,6 +124,8 @@ describe('home page', () => {
     expect(footer).toContain('<a href="https://oxy.so/transparency/legal/privacy/">Privacy</a>');
     expect(footer).toContain('<a href="https://oxy.so/transparency/legal/terms/">Terms</a>');
     expect(footer).toContain('<a href="https://github.com/OxyHQ/Nilo">Source code</a>');
+    expect(footer).toContain('<a href="https://oxy.so/">Built by Oxy</a>');
+    expect(footer).toContain('<a href="https://mention.org/">Mention</a>');
   });
 
   test('names Nilo as a brand of Oxy in its structured data', async () => {

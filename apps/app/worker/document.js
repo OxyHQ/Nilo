@@ -10,6 +10,7 @@ import { escapeHtml } from '@oxy.so/nilo-contracts';
 import about from '../lib/i18n/locales/en/about.json';
 import {
   HEALTH_PRIVACY_URL,
+  MENTION_URL,
   OXY_URL,
   PRIVACY_URL,
   SOURCE_URL,
@@ -120,6 +121,8 @@ export const HOME_BODY = `<main id="static-home"><style>
     [about.footer.healthPrivacy, HEALTH_PRIVACY_URL],
     [about.footer.terms, TERMS_URL],
     [about.footer.source, SOURCE_URL],
+    ['Built by Oxy', OXY_URL],
+    ['Mention', MENTION_URL],
   ]
     .map(([label, href]) => `<a href="${href}">${escapeHtml(label)}</a>`)
     .join(' · ')}</p></footer>`,
