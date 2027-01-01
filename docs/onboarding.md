@@ -205,7 +205,7 @@ Nilo supplies localized feedback through
 Plain-text/Markdown copying does not establish lossless rich-block clipboard
 support. Attachment identities remain subject to Nilo's file-reference rules.
 
-Alia's chat sheet uses the SDK's Bloom `BottomSheet` composition and keeps
+The Gemies chat sheet uses the SDK's Bloom `BottomSheet` composition and keeps
 content-driven height. The sheet and Screen compositor must communicate their
 intrinsic sizing and available-space limit; do not replace auto-sizing with
 `sizing="fill"` to work around a collapsed flex layout. Fill is for deliberately

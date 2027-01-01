@@ -6,13 +6,13 @@ import { useTranslation } from '@/hooks/useTranslation';
 const AskAliaContext = createContext<(() => void) | null>(null);
 
 /**
- * Owns the one Alia chat sheet of the signed-in workspace shell, so the sidebar
+ * Owns the one Gemies chat sheet of the signed-in workspace shell, so the sidebar
  * entry and the sheet it opens live apart (the sidebar is a drawer on small
  * screens and must not remount the sheet).
  *
  * The sheet is mounted only once the session can use the private API; asking
  * while signed out opens the Oxy sign-in dialog instead of a sheet that could
- * not call Alia.
+ * not call Gemies.
  */
 export function AskAliaRoot({ children }: { children: ReactNode }) {
   const { t, locale } = useTranslation();
@@ -48,7 +48,7 @@ export function AskAliaRoot({ children }: { children: ReactNode }) {
   );
 }
 
-/** Opens the Alia chat sheet, or the sign-in dialog when signed out. */
+/** Opens the Gemies chat sheet, or the sign-in dialog when signed out. */
 export function useAskAlia(): () => void {
   const askAlia = useContext(AskAliaContext);
   if (!askAlia) throw new Error('useAskAlia must be used inside <AskAliaRoot>');
