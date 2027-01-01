@@ -8,7 +8,7 @@ import type { Notification } from '@/lib/hooks/use-notifications';
 export function PageSharedNotification({ notification }: { notification: Notification }) {
   const { t } = useTranslation();
   const data = notification.data;
-  const { data: profile } = useUserById(typeof data?.sharedBy === 'string' ? data.sharedBy : null);
+  const { value: profile } = useUserById(typeof data?.sharedBy === 'string' ? data.sharedBy : null);
   const { data: page } = usePage(typeof data?.pageId === 'string' ? data.pageId : undefined);
   const name =
     profile?.name?.full ||

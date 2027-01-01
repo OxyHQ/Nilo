@@ -70,8 +70,21 @@ function pressable(label: string) {
   if (!found) throw new Error(`nothing pressable named ${label}`);
   return found;
 }
+/**
+ * The rendered tree's text and props as JSON. A prop may hold a React context
+ * or a Reanimated shared value, which serialise themselves into cycles: only
+ * plain data is kept.
+ */
+function plain(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(plain);
+  if (typeof value !== 'object' || value === null)
+    return typeof value === 'function' ? undefined : value;
+  const prototype = Object.getPrototypeOf(value);
+  if ((prototype !== Object.prototype && prototype !== null) || 'toJSON' in value) return undefined;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, plain(entry)]));
+}
 function text() {
-  return JSON.stringify(renderer.toJSON());
+  return JSON.stringify(plain(renderer.toJSON()));
 }
 
 describe('person', () => {

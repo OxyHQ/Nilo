@@ -70,7 +70,7 @@ export function useAiAvailable(): boolean {
       user?.id,
       activeSessionId,
       oxyServices.http.getSessionEpoch(),
-      supervision.dataUpdatedAt,
+      supervision.updatedAt,
     ],
     queryFn: ({ signal }) => client.listRoutingProfiles({ signal }),
     enabled: canUsePrivateApi && Boolean(user?.id && activeSessionId),

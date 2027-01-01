@@ -51,6 +51,7 @@ import {
 } from '@/lib/hooks/use-workspace-admin';
 import { cn } from '@/lib/utils';
 import { roleLabel } from './role-labels';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface SectionProps {
   workspaceId: string;
@@ -358,7 +359,7 @@ function GuestRow({
               size="xs"
               onPress={() => openPage(page.pageId)}
               accessibilityLabel={t('pages.openPage', { title })}
-              className="self-start"
+              style={a.self_start}
             >
               <View className="flex-row items-center gap-1.5">
                 <IconDisplay value={page.icon} size={13} showPlaceholder pageId={page.pageId} />

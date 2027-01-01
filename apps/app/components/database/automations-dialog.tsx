@@ -34,6 +34,7 @@ import { SetPropertyAction } from './button-settings';
 import { DatabaseCellScopeProvider } from './cell-scope';
 import { PropertyCell } from './property-cell';
 import { SettingSelect } from './view-settings';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 const THIS_DATABASE = '__this__';
 
@@ -254,7 +255,7 @@ export function AutomationsDialog({
           <Button
             appearance="plain"
             size="sm"
-            className="self-start"
+            style={a.self_start}
             leadingIcon={RiAddLine}
             onPress={() => setEditing('new')}
           >

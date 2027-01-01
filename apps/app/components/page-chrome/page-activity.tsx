@@ -34,13 +34,13 @@ function ActivityPerson({
 }) {
   const { t, locale } = useTranslation();
   const profile = useUserById(userId);
-  const name = profileName(profile.data) ?? t('pages.info.unknownMember');
+  const name = profileName(profile.value) ?? t('pages.info.unknownMember');
   const parsed = new Date(date);
   const valid = Number.isFinite(parsed.getTime());
   const label = t(`pages.activity.${kind}By`, { name });
   return (
     <Item
-      leading={<Avatar source={profile.data?.avatar} name={name} size="sm" />}
+      leading={<Avatar source={profile.value?.avatar} name={name} size="sm" />}
       title={label}
       trailing={
         <Text variant="caption-2-regular" className="text-muted-foreground">

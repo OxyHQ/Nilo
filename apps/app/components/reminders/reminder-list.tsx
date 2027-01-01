@@ -7,6 +7,7 @@ import { toast } from '@oxy.so/bloom/toast';
 import { Text } from '@oxy.so/bloom/typography';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useReminders, useDeleteReminder } from '@/lib/hooks/use-page-extras';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 export function ReminderList({ pageId }: { pageId?: string }) {
   const { t, locale } = useTranslation();
@@ -43,7 +44,7 @@ export function ReminderList({ pageId }: { pageId?: string }) {
             <Button
               appearance="plain"
               linkTone="primary"
-              className="self-start"
+              style={a.self_start}
               onPress={() =>
                 router.push({
                   pathname: '/p/[pageId]',

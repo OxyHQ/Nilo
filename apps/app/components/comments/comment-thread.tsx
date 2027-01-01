@@ -33,6 +33,7 @@ import { usePanelSessionState } from '@oxy.so/bloom/app-shell/hooks';
 import { CommentQuote } from './comment-quote';
 import { useTranslation } from '@/hooks/useTranslation';
 import i18n from '@/lib/i18n';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface CommentThreadProps {
   canComment?: boolean;
@@ -101,7 +102,7 @@ export function CommentThread({
   };
 
   return (
-    <Card appearance="plain" border="hairline" elevation="none" className="p-3 gap-2">
+    <Card appearance="plain" border="hairline" elevation="none" style={[a.p_md, a.gap_sm]}>
       {thread.root.anchor ? (
         <CommentQuote blockId={thread.root.blockId} anchor={thread.root.anchor} />
       ) : null}
@@ -179,7 +180,7 @@ export function CommentThread({
         ) : (
           <Button
             appearance="subtle"
-            className="self-start"
+            style={a.self_start}
             onPress={() => setReplyOpen(true)}
             accessibilityLabel={t('comments.thread.replyToThread')}
             leadingIcon={RiCornerDownRightLine}

@@ -17,6 +17,7 @@ import { GroupHeader, useGroupedSections } from './group-header';
 import { useGroupLabel } from './group-label';
 import { useOpenRow } from './open-row';
 import { PropertyCell } from './property-cell';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface ViewGalleryProps {
   database: Database;
@@ -143,8 +144,7 @@ export function ViewGallery({
           disabled={createRow.isPending}
           onPress={() => newCard(group)}
           appearance="outline"
-          className="items-center justify-center"
-          style={{ minHeight: 200 }}
+          style={[a.align_center, a.justify_center, { minHeight: 200 }]}
         >
           <RiAddLine size="md" fill={colors.mutedForeground} />
           <Text className="mt-1 text-sm text-muted-foreground">

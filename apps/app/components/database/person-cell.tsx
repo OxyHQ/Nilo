@@ -16,6 +16,7 @@ import { profileName, useMemberProfiles } from '@/lib/hooks/use-member-profiles'
 import { memberProfileName } from '@/lib/hooks/use-workspace-members';
 import { useDatabasePeople } from '@/lib/hooks/use-database-people';
 import { useDatabaseCellScope } from './cell-scope';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /**
  * People by their names and avatars, read from Oxy in one batch for the cell;
@@ -83,7 +84,7 @@ export function PersonCell({ value, label, variant, onChange }: PersonCellProps)
           <PersonChips userIds={value} />
         </Pressable>
       </PopoverTrigger>
-      <PopoverContent align="start" minWidth={280} label={label} className="gap-2">
+      <PopoverContent align="start" minWidth={280} label={label} style={a.gap_sm}>
         {open ? <PersonPicker value={value} onChange={onChange} /> : null}
       </PopoverContent>
     </Popover>
@@ -158,7 +159,7 @@ function PersonPicker({
         <Button
           appearance="plain"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           stopPropagation
           onPress={() => onChange([])}
           leadingIcon={RiCloseLine}

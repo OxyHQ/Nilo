@@ -7,6 +7,7 @@ import type { Database, DatabaseRow, PropertyValue } from '@/lib/types/databases
 import { useDatabaseRow, useUpdateRow } from '@/lib/hooks/use-database-rows';
 import { PropertyCell } from './property-cell';
 import { DatabaseCellScopeProvider } from './cell-scope';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface RowPropertiesPanelProps {
   database: Database;
@@ -52,7 +53,7 @@ export function RowPropertiesPanel({ database, row, readOnly = false }: RowPrope
               ) : computed.isError ? (
                 <Button
                   appearance="plain"
-                  className="self-start"
+                  style={a.self_start}
                   onPress={() => {
                     void computed.refetch();
                   }}

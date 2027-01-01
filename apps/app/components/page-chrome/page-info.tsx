@@ -8,6 +8,7 @@ import { useAuthQuery } from '@/lib/hooks/create-query';
 import { queryKeys } from '@/lib/hooks/query-keys';
 import type { Page } from '@/lib/types/pages';
 import { IconDisplay } from './icon-display';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 export function PageInfo({ page }: { page: Page }) {
   return <Backlinks key={page.id} pageId={page.id} />;
@@ -44,7 +45,7 @@ function Backlinks({ pageId }: { pageId: string }) {
         appearance="plain"
         tone="neutral"
         size="xs"
-        className="self-start"
+        style={a.self_start}
         accessibilityLabel={label}
         aria-expanded={expanded}
         onPress={() => setExpanded(!expanded)}

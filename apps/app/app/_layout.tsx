@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { OxyProvider, useAccountColor, useOxy } from '@oxy.so/services/ui/client';
 import { OverlayInertBoundary, PortalOutlet, PortalProvider } from '@oxy.so/bloom/portal';
 import { BloomProvider } from '@oxy.so/bloom/provider';
+import { BloomNativeWindTheme } from '@oxy.so/app-preset/nativewind-theme';
 import { BloomScope } from '@oxy.so/bloom/appearance';
 import { ImageResolverProvider } from '@oxy.so/bloom/image-resolver';
 import { expoRouterScrollAdapter } from '@oxy.so/bloom/scroll/expo-router';
@@ -17,7 +18,7 @@ import { registerAppWorker } from '@/lib/app-worker';
 import { useColorScheme } from '@/lib/useColorScheme';
 import { bindApiClient, releaseApiClient } from '@/lib/api/client';
 import { enterAccount, sessionEnded } from '@/lib/account-boundary';
-import { ACCOUNT_QUERIES, configureShellQueries } from '@/lib/offline-cache';
+import { configureShellQueries, openAccountQueries } from '@/lib/offline-cache';
 import { BLOOM_THEME_PERSIST_KEY, BLOOM_THEME_STORAGE } from '@/lib/themePersistence';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@/lib/i18n';
 import { useI18nStore } from '@/lib/stores/i18n-store';
@@ -39,10 +40,11 @@ function AuthSetup({ children }: { children: React.ReactNode }) {
   const { oxyServices, user, isAuthResolved } = useOxy();
   const queryClient = useQueryClient();
 
-  // What the device keeps outside the SDK's per-account queries is one
-  // account's (lib/account-boundary.ts). Nothing renders until the session is
-  // resolved and the device known to be this account's, so the app mounts
-  // once, and another's pages never show.
+  // What the device keeps is one account's (lib/account-boundary.ts), the
+  // query cache's kept shell included: it is restored for this account alone
+  // and memory is dropped when the account changes. Nothing renders until the
+  // session is resolved and the device known to be this account's, so the app
+  // mounts once, and another's pages never show.
   const userId = user?.id ?? null;
   const [checkedFor, setCheckedFor] = useState<string | null>(null);
   const previous = useRef<string | null>(null);
@@ -53,11 +55,21 @@ function AuthSetup({ children }: { children: React.ReactNode }) {
     if (left && left !== userId) void sessionEnded(left);
     if (!userId) return;
     let live = true;
-    void enterAccount(queryClient, userId).finally(() => {
-      if (live) setCheckedFor(userId);
-    });
+    let stopQueries: (() => void) | undefined;
+    void enterAccount(queryClient, userId)
+      .then(() => openAccountQueries(queryClient, userId))
+      .then(({ stop }) => {
+        if (live) stopQueries = stop;
+        else stop();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setCheckedFor(userId);
+      });
     return () => {
       live = false;
+      stopQueries?.();
+      queryClient.clear();
     };
   }, [isAuthResolved, userId, queryClient]);
   const ready = isAuthResolved && (userId === null || checkedFor === userId);
@@ -145,7 +157,8 @@ function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       {/* The single Bloom root (theme, fonts, haptics, scroll restoration). It
           sits ABOVE the error boundary because the boundary's fallback reads
-          the theme. */}
+          the theme. Bloom no longer publishes its tokens to NativeWind, so the
+          app's own classes read them through BloomNativeWindTheme. */}
       <BloomProvider
         locale={locale}
         defaultMode="system"
@@ -154,35 +167,35 @@ function RootLayout() {
         storage={BLOOM_THEME_STORAGE}
         scrollAdapter={expoRouterScrollAdapter}
       >
-        <BloomScope size="md">
-          <AppErrorBoundary>
-            <QueryClientProvider client={queryClient}>
-              <OxyProvider
-                baseURL={OXY_API_URL}
-                queryClient={queryClient}
-                accountQueries={ACCOUNT_QUERIES}
-                clientId={process.env.EXPO_PUBLIC_OXY_CLIENT_ID}
-                authRedirectUri={Platform.OS !== 'web' ? AUTH_REDIRECT_URI : undefined}
-                language={{
-                  supportedLocales: SUPPORTED_LOCALES,
-                  fallbackLocale: DEFAULT_LOCALE,
-                  onChange: (locale) => useI18nStore.getState().setLocale(locale),
-                  onError: (error, locale) =>
-                    console.error('Failed to follow the Oxy-resolved language', error, locale),
-                }}
-              >
-                {/* Bloom leaves its visual outlets to the app: overlays (the
-                  Alia sheet among them) render into this one outlet. */}
-                <PortalProvider>
-                  <OverlayInertBoundary>
-                    <AppContent />
-                  </OverlayInertBoundary>
-                  <PortalOutlet />
-                </PortalProvider>
-              </OxyProvider>
-            </QueryClientProvider>
-          </AppErrorBoundary>
-        </BloomScope>
+        <BloomNativeWindTheme>
+          <BloomScope size="md">
+            <AppErrorBoundary>
+              <QueryClientProvider client={queryClient}>
+                <OxyProvider
+                  baseURL={OXY_API_URL}
+                  clientId={process.env.EXPO_PUBLIC_OXY_CLIENT_ID}
+                  authRedirectUri={Platform.OS !== 'web' ? AUTH_REDIRECT_URI : undefined}
+                  language={{
+                    supportedLocales: SUPPORTED_LOCALES,
+                    fallbackLocale: DEFAULT_LOCALE,
+                    onChange: (locale) => useI18nStore.getState().setLocale(locale),
+                    onError: (error, locale) =>
+                      console.error('Failed to follow the Oxy-resolved language', error, locale),
+                  }}
+                >
+                  {/* Bloom leaves its visual outlets to the app: overlays (the
+                    Alia sheet among them) render into this one outlet. */}
+                  <PortalProvider>
+                    <OverlayInertBoundary>
+                      <AppContent />
+                    </OverlayInertBoundary>
+                    <PortalOutlet />
+                  </PortalProvider>
+                </OxyProvider>
+              </QueryClientProvider>
+            </AppErrorBoundary>
+          </BloomScope>
+        </BloomNativeWindTheme>
       </BloomProvider>
     </GestureHandlerRootView>
   );

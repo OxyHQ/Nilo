@@ -36,6 +36,7 @@ import { CodeView } from '@/components/editor/blocks/code-view';
 import { ImageView } from '@/components/editor/blocks/image-block';
 import { FileView } from '@/components/editor/blocks/file-block';
 import { columnShares } from '@/lib/editor/columns';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /**
  * The editor's own blocks, read-only, for the kinds a shared page shows the
@@ -331,7 +332,7 @@ function SharedButton({ content }: { content: Record<string, unknown> }) {
       appearance="solid"
       tone="accent"
       size="sm"
-      className="self-start"
+      style={a.self_start}
       disabled={!url}
       onPress={() => openLink(url)}
     >

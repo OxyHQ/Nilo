@@ -38,7 +38,7 @@ jest.mock('@oxy.so/services/ui/client', () => ({
     },
   }),
   useUserById: (id: string | null) => ({
-    data: id === 'owner' ? { name: { displayName: 'Page owner' } } : undefined,
+    value: id === 'owner' ? { name: { displayName: 'Page owner' } } : undefined,
   }),
 }));
 // Native test-renderer has no DOM layout or hover positioning. Only those

@@ -23,6 +23,7 @@ import {
 } from './cover-value';
 import { CoverDisplay } from './cover-display';
 import { PageImageUpload } from './page-image-upload';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 type Tab = 'gradient' | 'color' | 'unsplash' | 'upload' | 'link';
 
@@ -297,7 +298,7 @@ function LinkTab({ onSelect }: { onSelect: (url: string) => void }) {
         autoCorrect={false}
       />
       <Button
-        className="self-start"
+        style={a.self_start}
         appearance="solid"
         tone="accent"
         onPress={() => {

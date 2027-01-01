@@ -1,6 +1,6 @@
 /**
- * What the app keeps on the device outside the SDK's per-account query cache —
- * pages kept offline and work not yet sent — belongs to one account. When
+ * What the app keeps on the device — its query cache's shell, pages kept
+ * offline and work not yet sent — belongs to one account. When
  * another account signs in, all of it goes, so no one sees another's pages
  * and no change is sent in someone else's name.
  *
@@ -20,6 +20,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { pageDocStore } from './editor/doc-store';
 import { offlinePages } from './editor/offline-pages';
 import { withPageSessionsDrained } from './editor/shared-sessions';
+import { clearPersistedQueries } from './offline-cache';
 import { unregisterPush } from './push-registration';
 import { clearCollapsedGroups } from './stores/collapsed-groups-store';
 
@@ -35,6 +36,7 @@ const writeOwner = (value: string) => AsyncStorage.setItem(OWNER_KEY, value).cat
 async function clearDevice(client: QueryClient): Promise<void> {
   await withPageSessionsDrained(async () => {
     client.clear();
+    await clearPersistedQueries();
     // The pages kept offline, and every document stored, unsent work included.
     // Session writes have settled and cannot recreate data after this purge.
     await offlinePages.clear();

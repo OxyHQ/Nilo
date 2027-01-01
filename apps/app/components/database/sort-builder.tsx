@@ -33,6 +33,7 @@ import { useColorScheme } from '@/lib/useColorScheme';
 import type { Database, DatabaseView, ViewSort } from '@/lib/types/databases';
 import { useUpdateView } from '@/lib/hooks/use-database-views';
 import { move } from '@/lib/list-order';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface SortBuilderProps {
   database: Database;
@@ -142,7 +143,7 @@ export function SortBuilder({ database, view }: SortBuilderProps) {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button appearance="plain" size="sm" className="self-start" leadingIcon={RiAddLine}>
+              <Button appearance="plain" size="sm" style={a.self_start} leadingIcon={RiAddLine}>
                 {t('databases.sorts.add')}
               </Button>
             </DropdownMenuTrigger>

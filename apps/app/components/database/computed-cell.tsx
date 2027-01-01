@@ -6,6 +6,7 @@ import { Checkbox } from '@oxy.so/bloom/checkbox';
 import { Text } from '@oxy.so/bloom/typography';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { DatabaseProperty, PropertyValue } from '@/lib/types/databases';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 export function ComputedCell({
   property,
@@ -24,7 +25,7 @@ export function ComputedCell({
           appearance="plain"
           tone="danger"
           size="xs"
-          className="self-start"
+          style={a.self_start}
           // Board, list and gallery cards are pressable rows that open the row.
           stopPropagation
           accessibilityLabel={t('databases.formula.error', { message: value.error })}

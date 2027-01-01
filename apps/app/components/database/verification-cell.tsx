@@ -16,6 +16,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useVerifyPage } from '@/lib/hooks/use-page-verification';
 import type { DatabaseProperty, PropertyValue } from '@/lib/types/databases';
 import { useDatabaseCellScope } from './cell-scope';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 const STATE_HUE: Record<VerificationState, 'lime' | 'orange' | 'neutral'> = {
   verified: 'lime',
@@ -97,14 +98,14 @@ export function VerificationCell({
         <Button
           appearance="plain"
           size="xs"
-          className="self-start"
+          style={a.self_start}
           stopPropagation
           accessibilityLabel={property.name}
         >
           {chip}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" minWidth={240} label={property.name} className="gap-1">
+      <PopoverContent align="start" minWidth={240} label={property.name} style={a.gap_xs}>
         {expiry ? <Text className="px-2 py-1 text-xs text-muted-foreground">{expiry}</Text> : null}
         {VERIFICATION_EXPIRY_DAYS.map((days) => (
           <Item

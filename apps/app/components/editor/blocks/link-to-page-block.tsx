@@ -12,6 +12,7 @@ import { usePage } from '@/lib/hooks/use-pages';
 import { useWorkspaceStore } from '@/lib/stores/workspace-store';
 import { PagePicker } from '../page-picker';
 import type { BlockComponentProps } from './types';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /** What a block that names no page yet holds (the contract's default). */
 const PLACEHOLDER_ID = '000000000000000000000000';
@@ -43,7 +44,7 @@ export function LinkToPageBlock({ block, onChangeContent, readOnly }: BlockCompo
           <Button
             appearance="outline"
             size="sm"
-            className="self-start"
+            style={a.self_start}
             onPress={() => setChoosing(true)}
           >
             {t('editor.blocks.linkToPage.choose')}

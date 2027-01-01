@@ -8,6 +8,7 @@ import { runButtonActions } from '@/lib/button-actions';
 import { useCreateRow, useUpdateRow } from '@/lib/hooks/use-database-rows';
 import type { DatabaseProperty } from '@/lib/types/databases';
 import { useDatabaseCellScope } from './cell-scope';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface ButtonCellProps {
   property: DatabaseProperty;
@@ -51,7 +52,7 @@ export function ButtonCell({ property, rowId, readOnly = false }: ButtonCellProp
     <Button
       appearance="subtle"
       size="xs"
-      className="self-start"
+      style={a.self_start}
       // The row around the cell opens the row.
       stopPropagation
       leadingIcon={RiCursorLine}

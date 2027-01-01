@@ -20,6 +20,7 @@ import {
 } from '@/lib/hooks/use-database-rows';
 import type { Database, DatabaseRow, PropertyValue } from '@/lib/types/databases';
 import { useOpenRow } from './open-row';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /** The page ids a relation value points at. */
 export function readPageIds(v: PropertyValue): string[] {
@@ -151,7 +152,7 @@ export function RelationCell({
         align="start"
         minWidth={300}
         label={label ?? t('databases.relations.pick')}
-        className="gap-2"
+        style={a.gap_sm}
       >
         {open ? (
           <RelationPicker
