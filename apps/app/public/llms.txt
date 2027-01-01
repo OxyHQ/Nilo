@@ -1,6 +1,6 @@
 # Nilo
 
-> Nilo is your workspace for docs, databases, and AI.
+> Nilo by Oxy is a workspace for documents, databases and AI. Write docs, organize information in databases and use AI in the same workspace.
 
 Nilo is Oxy's cross-platform workspace for pages, blocks, typed databases,
 comments, sharing, and real-time collaboration.
