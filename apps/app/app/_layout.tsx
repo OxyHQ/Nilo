@@ -184,7 +184,7 @@ function RootLayout() {
                   }}
                 >
                   {/* Bloom leaves its visual outlets to the app: overlays (the
-                    Alia sheet among them) render into this one outlet. */}
+                    Gemies sheet among them) render into this one outlet. */}
                   <PortalProvider>
                     <OverlayInertBoundary>
                       <AppContent />

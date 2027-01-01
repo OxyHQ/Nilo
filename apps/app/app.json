@@ -46,7 +46,7 @@
       [
         "react-native-audio-api",
         {
-          "iosMicrophonePermission": "Allow Nilo to hear what you dictate and say to Alia.",
+          "iosMicrophonePermission": "Allow Nilo to hear what you dictate and say to Gemies.",
           "iosBackgroundMode": false,
           "androidForegroundService": false,
           "androidPermissions": ["android.permission.RECORD_AUDIO"]

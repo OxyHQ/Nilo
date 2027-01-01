@@ -30,7 +30,7 @@ import { useSidebarTree } from './use-sidebar-tree';
 import { useOnboarding } from './use-onboarding';
 import { atoms as a } from '@oxy.so/bloom/styles';
 
-/** The `SidebarNavItem` icon slot hands over a size; Alia's mark takes it as its box. */
+/** The `SidebarNavItem` icon slot hands over a size; the Gemies mark takes it as its box. */
 function AliaGlyph({ width, height }: { width?: number; height?: number }) {
   return <GemieAvatarIcon width={width} height={height} />;
 }

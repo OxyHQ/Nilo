@@ -30,5 +30,5 @@ Nilo app -> Oxy inference edge (api.oxy.so/v1) -> Kaana -> provider
   one undo step, synced like any edit.
 
 Code: `apps/app/lib/ai/`, `apps/app/components/page-editor/ai-dialog.tsx`,
-`apps/app/lib/editor/markdown-blocks.ts`. Conversations with Alia ("Ask
-Alia") are separate: `Nilo -> Alia -> Oxy -> Kaana`.
+`apps/app/lib/editor/markdown-blocks.ts`. Conversations with Gemies ("Ask
+Gemies") are separate: `Nilo -> Alia -> Oxy -> Kaana`.
