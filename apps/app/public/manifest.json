@@ -1,7 +1,7 @@
 {
-  "name": "Nilo — Workspace for docs, databases, and AI",
+  "name": "Nilo by Oxy — Workspace for docs, databases and AI",
   "short_name": "Nilo",
-  "description": "Your workspace for docs, databases, and AI.",
+  "description": "Nilo by Oxy is a workspace for documents, databases and AI. Write docs, organize information in databases and use AI in the same workspace.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#040711",

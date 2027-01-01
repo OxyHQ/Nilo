@@ -7,5 +7,5 @@
   "versions": ["main"],
   "defaultVersion": "main",
   "docsPath": "docs/",
-  "description": "Nilo — your workspace for docs, databases, and AI."
+  "description": "Nilo by Oxy is a workspace for documents, databases and AI. Write docs, organize information in databases and use AI in the same workspace."
 }

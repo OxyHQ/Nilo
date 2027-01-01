@@ -10,6 +10,7 @@ import { escapeHtml } from '@oxy.so/nilo-contracts';
 import about from '../lib/i18n/locales/en/about.json';
 import {
   HEALTH_PRIVACY_URL,
+  MENTION_URL,
   OXY_URL,
   PRIVACY_URL,
   SOURCE_URL,
@@ -17,8 +18,9 @@ import {
 } from '../lib/public-links';
 
 export const HOME_URL = 'https://nilo.so/';
-export const HOME_TITLE = 'Nilo — Workspace for docs, databases, and AI';
-const DESCRIPTION = 'Nilo is your workspace for docs, databases, and AI.';
+export const HOME_TITLE = 'Nilo by Oxy — Workspace for docs, databases and AI';
+const DESCRIPTION =
+  'Nilo by Oxy is a workspace for documents, databases and AI. Write docs, organize information in databases and use AI in the same workspace.';
 const IMAGE = 'https://nilo.so/og-image-editorial.jpg?v=87e5b53eaa';
 const IMAGE_ALT = 'Two people pass a sheet of paper in front of the large orange Nilo logo.';
 
@@ -120,6 +122,7 @@ export const HOME_BODY = `<main id="static-home"><style>
     [about.footer.healthPrivacy, HEALTH_PRIVACY_URL],
     [about.footer.terms, TERMS_URL],
     [about.footer.source, SOURCE_URL],
+    [about.footer.mention, MENTION_URL],
   ]
     .map(([label, href]) => `<a href="${href}">${escapeHtml(label)}</a>`)
     .join(' · ')}</p></footer>`,

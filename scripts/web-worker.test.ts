@@ -101,10 +101,13 @@ describe('home page', () => {
     expect(result.status).toBe(200);
     expect(result.headers.get('X-Robots-Tag')).toBeNull();
     expect(result.headers.get('ETag')).toBeNull();
-    expect(html).toContain('<title>Nilo — Workspace for docs, databases, and AI</title>');
-    expect(html).toContain(
-      '<meta name="description" content="Nilo is your workspace for docs, databases, and AI.">',
-    );
+    expect(html).toContain('<title>Nilo by Oxy — Workspace for docs, databases and AI</title>');
+    const title = 'Nilo by Oxy — Workspace for docs, databases and AI';
+    const description =
+      'Nilo by Oxy is a workspace for documents, databases and AI. Write docs, organize information in databases and use AI in the same workspace.';
+    expect(html).toContain(`<meta name="description" content="${description}">`);
+    expect(html).toContain(`<meta property="og:title" content="${title}">`);
+    expect(html).toContain(`<meta property="og:description" content="${description}">`);
     expect(html).toContain('<link rel="canonical" href="https://nilo.so/">');
     expect(html.match(/<h1>/g)).toHaveLength(1);
     const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
@@ -124,6 +127,9 @@ describe('home page', () => {
     expect(footer).toContain('<a href="https://oxy.so/transparency/legal/privacy/">Privacy</a>');
     expect(footer).toContain('<a href="https://oxy.so/transparency/legal/terms/">Terms</a>');
     expect(footer).toContain('<a href="https://github.com/OxyHQ/Nilo">Source code</a>');
+    expect(footer).toContain('<a href="https://mention.org/">Mention</a>');
+    expect(footer.match(/href="https:\/\/oxy\.so\/"/g)).toHaveLength(1);
+    expect(footer).not.toMatch(/rel=/);
   });
 
   test('names Nilo as a brand of Oxy in its structured data', async () => {

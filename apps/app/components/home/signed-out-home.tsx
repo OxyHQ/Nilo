@@ -10,6 +10,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import about from '@/lib/i18n/locales/en/about.json';
 import {
   HEALTH_PRIVACY_URL,
+  MENTION_URL,
   OXY_URL,
   PRIVACY_URL,
   SOURCE_URL,
@@ -23,6 +24,7 @@ const FOOTER_LINKS = [
   ['about.footer.healthPrivacy', HEALTH_PRIVACY_URL],
   ['about.footer.terms', TERMS_URL],
   ['about.footer.source', SOURCE_URL],
+  ['about.footer.mention', MENTION_URL],
 ] as const;
 
 /**

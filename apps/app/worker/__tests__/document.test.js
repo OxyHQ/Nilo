@@ -57,7 +57,7 @@ describe('SEO prerender', () => {
     it('has the correct title', () => {
       const titleMatch = source.match(/export const HOME_TITLE = '(.*)'/);
       expect(titleMatch).not.toBeNull();
-      expect(titleMatch[1]).toBe('Nilo — Workspace for docs, databases, and AI');
+      expect(titleMatch[1]).toBe('Nilo by Oxy — Workspace for docs, databases and AI');
     });
   });
 
