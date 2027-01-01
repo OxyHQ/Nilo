@@ -49,6 +49,7 @@ import { useOpenRow } from './open-row';
 import { SELECT_CHIP_HUE } from './select-color';
 import { GroupBadge, GroupActionsMenu, useGroupedSections } from './group-header';
 import { useGroupLabel } from './group-label';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface ViewBoardProps {
   database: Database;
@@ -305,7 +306,7 @@ export function ViewBoard({
         appearance="plain"
         size="sm"
         leadingIcon={RiAddLine}
-        className="self-start"
+        style={a.self_start}
         disabled={createRow.isPending}
         accessibilityLabel={t('databases.groups.addRow', { name: column.title })}
         onPress={() => {

@@ -25,6 +25,7 @@ import { usePage } from '@/lib/hooks/use-pages';
 import { useColorScheme } from '@/lib/useColorScheme';
 import { hasRole } from '@/lib/hooks/workspace-roles';
 import type { BlockComponentProps } from './types';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 export function InlineDatabaseBlock({ block, readOnly, onChangeContent }: BlockComponentProps) {
   const { t } = useTranslation();
@@ -134,7 +135,7 @@ export function InlineDatabaseBlock({ block, readOnly, onChangeContent }: BlockC
         </Text>
         <Button
           appearance="outline"
-          className="self-start"
+          style={a.self_start}
           accessibilityLabel={t('editor.inlineDatabase.retry')}
           onPress={() => {
             void database.refetch();

@@ -30,6 +30,7 @@ import type {
 import { formatDateValue } from '@/lib/date-values';
 import { formatNumberValue } from '@/lib/number-format';
 import { SELECT_CHIP_HUE } from './select-color';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 export interface PropertyCellProps {
   readOnly?: boolean;
@@ -620,7 +621,7 @@ function SelectPicker({
         align="start"
         minWidth={280}
         label={t('databases.properties.searchOptions')}
-        className="gap-2"
+        style={a.gap_sm}
       >
         <TextFieldInput
           size="sm"
@@ -659,7 +660,7 @@ function SelectPicker({
           <Button
             appearance="plain"
             size="sm"
-            className="self-start"
+            style={a.self_start}
             // The picker portals out of a card that opens its row; on web the
             // click still bubbles to it through React.
             stopPropagation

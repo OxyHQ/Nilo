@@ -18,6 +18,7 @@ import { freshFileUrl, isFileRemoved, useFileScope } from '@/lib/files/file-urls
 import { FileTooLargeError } from '@/lib/files/upload-page-file';
 import { useMediaUpload } from '@/components/editor/blocks/media-upload';
 import type { FileEntry } from '@/lib/types/databases';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /** Where `file` opens: a link as it is, a file in Oxy storage through a URL minted now. */
 async function fileTarget(
@@ -128,7 +129,7 @@ export function FilesCell({ value, rowId, label, variant, onChange }: FilesCellP
         align="start"
         minWidth={300}
         label={t('databases.files.title')}
-        className="gap-2"
+        style={a.gap_sm}
       >
         {open ? <FilesEditor value={value} rowId={rowId} onChange={onChange} /> : null}
       </PopoverContent>
@@ -237,7 +238,7 @@ function FilesEditor({
         <Button
           appearance="subtle"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           disabled={upload.busy}
           onPress={upload.choose}
           leadingIcon={RiUpload2Line}

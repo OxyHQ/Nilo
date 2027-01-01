@@ -28,6 +28,7 @@ import { useWorkspaceStore } from '@/lib/stores/workspace-store';
 import { useAccountIdentity, useWorkspaceTeam } from './use-identities';
 import { useSidebarTree } from './use-sidebar-tree';
 import { useOnboarding } from './use-onboarding';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /** The `SidebarNavItem` icon slot hands over a size; Alia's mark takes it as its box. */
 function AliaGlyph({ width, height }: { width?: number; height?: number }) {
@@ -128,7 +129,7 @@ export function NiloShell({ children }: { children: React.ReactNode }) {
               <Button
                 appearance="solid"
                 tone="accent"
-                className="w-full"
+                style={a.w_full}
                 onPress={() => openAccountDialog()}
                 leadingIcon={RiLoginBoxLine}
               >
@@ -136,7 +137,7 @@ export function NiloShell({ children }: { children: React.ReactNode }) {
               </Button>
               <Button
                 appearance="outline"
-                className="w-full"
+                style={a.w_full}
                 onPress={() => openAccountDialog()}
                 leadingIcon={RiUserAddLine}
               >

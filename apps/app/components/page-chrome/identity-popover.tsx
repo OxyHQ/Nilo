@@ -5,6 +5,7 @@ import { Popover, PopoverContent } from '@oxy.so/bloom/popover';
 import { TextField, TextFieldInput } from '@oxy.so/bloom/text-field';
 import { Text } from '@oxy.so/bloom/typography';
 import { useTranslation } from '@/hooks/useTranslation';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface IdentityPopoverProps {
   children: React.ReactNode;
@@ -149,7 +150,7 @@ export function IdentityPopover({
           >
             {icon}
           </Button>
-          <TextField className="flex-1 min-w-0">
+          <TextField style={[a.flex_1, { minWidth: 0 }]}>
             <TextFieldInput
               label={t('pages.title')}
               placeholder={t('pages.untitled')}

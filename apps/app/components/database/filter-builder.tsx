@@ -49,6 +49,7 @@ import { dayKey, fromDayKey } from '@/lib/date-values';
 import { useRowSearch } from '@/lib/hooks/use-database-rows';
 import { useUpdateView } from '@/lib/hooks/use-database-views';
 import { memberProfileName, useWorkspaceMembers } from '@/lib/hooks/use-workspace-members';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface FilterBuilderProps {
   database: Database;
@@ -263,7 +264,7 @@ function GroupEditor({ database, group, depth, onChange, onRemove }: GroupEditor
         <SegmentedControl
           type="radio"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           label={t('databases.filters.combinator')}
           value={group.combinator}
           onValueChange={(combinator) => onChange((prev) => ({ ...prev, combinator }))}
@@ -443,7 +444,7 @@ function PropertyMenu({ label, properties, onPick }: PropertyMenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button appearance="plain" size="sm" className="self-start" leadingIcon={RiAddLine}>
+        <Button appearance="plain" size="sm" style={a.self_start} leadingIcon={RiAddLine}>
           {label}
         </Button>
       </DropdownMenuTrigger>
@@ -490,7 +491,7 @@ function ConditionValueInput({
         <SegmentedControl
           type="radio"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           label={t('databases.filters.value')}
           value={value === true ? 'checked' : value === false ? 'unchecked' : ''}
           onValueChange={(next) => onChange(next === 'checked')}

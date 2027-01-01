@@ -23,6 +23,7 @@ import { usePages } from '@/lib/hooks/use-pages';
 import { greetingFor, recentlyVisited } from '@/lib/home';
 import { useColorScheme } from '@/lib/useColorScheme';
 import type { Page } from '@/lib/types/pages';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 /**
  * Home, as in Notion: a greeting, the pages last visited (on any device; this
@@ -154,7 +155,7 @@ function RecentCard({ page }: { page: Page }) {
       onPress={() => router.push(`/p/${page.id}`)}
       accessibilityRole="link"
       accessibilityLabel={t('pages.openPage', { title })}
-      className="gap-3 p-3"
+      style={[a.gap_md, a.p_md]}
     >
       <IconDisplay value={page.icon} size={28} showPlaceholder pageId={page.id} />
       <Text className="text-sm font-medium text-foreground" numberOfLines={2}>

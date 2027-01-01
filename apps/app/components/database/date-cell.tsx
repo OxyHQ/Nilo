@@ -20,6 +20,7 @@ import {
   withTimeOf,
 } from '@/lib/date-values';
 import type { PropertyValue } from '@/lib/types/databases';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface DateCellProps {
   value: PropertyValue;
@@ -55,7 +56,7 @@ export function DateCell({ value, label, variant, onChange, format, includeTime 
           </Text>
         </Pressable>
       </PopoverTrigger>
-      <PopoverContent align="start" label={label} className="gap-3">
+      <PopoverContent align="start" label={label} style={a.gap_md}>
         {open ? (
           <DateEditor
             value={value}
@@ -160,7 +161,7 @@ export function DateEditor({
         <Button
           appearance="plain"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           stopPropagation
           onPress={onClear}
           leadingIcon={RiCloseLine}

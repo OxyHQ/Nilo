@@ -11,6 +11,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useColorScheme } from '@/lib/useColorScheme';
 import { useMediaUpload } from './media-upload';
 import type { BlockComponentProps } from './types';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '';
@@ -56,7 +57,7 @@ export function FileBlock(props: BlockComponentProps) {
           appearance="solid"
           tone="accent"
           size="sm"
-          className="self-start"
+          style={a.self_start}
           onPress={upload.choose}
           disabled={upload.busy}
           leadingIcon={RiUpload2Line}

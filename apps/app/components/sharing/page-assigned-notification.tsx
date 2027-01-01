@@ -8,7 +8,7 @@ import type { Notification } from '@/lib/hooks/use-notifications';
 export function PageAssignedNotification({ notification }: { notification: Notification }) {
   const { t } = useTranslation();
   const data = notification.data;
-  const { data: profile } = useUserById(typeof data?.authorId === 'string' ? data.authorId : null);
+  const { value: profile } = useUserById(typeof data?.authorId === 'string' ? data.authorId : null);
   const { data: page } = usePage(typeof data?.pageId === 'string' ? data.pageId : undefined);
   const name =
     profile?.name?.full ||

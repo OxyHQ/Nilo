@@ -165,7 +165,7 @@ export function MentionPicker({ open, query, workspaceId, onSelect, onClose }: M
         side="bottom"
         align="start"
         label={t('comments.mentions.header')}
-        className={Platform.OS === 'web' ? 'w-72' : undefined}
+        style={Platform.OS === 'web' ? { width: 288 } : undefined}
       >
         <PopoverTitle tone="secondary">{t('comments.mentions.header')}</PopoverTitle>
         {items.length === 0 ? (

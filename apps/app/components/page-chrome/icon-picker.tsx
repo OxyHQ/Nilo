@@ -14,6 +14,7 @@ import { EMOJI_CATEGORIES } from './emoji-data';
 import { PAGE_ICONS } from './page-icons';
 import { encodeEmoji, encodeIcon, encodeIconFile, encodeImage } from './icon-value';
 import { PageImageUpload } from './page-image-upload';
+import { atoms as a } from '@oxy.so/bloom/styles';
 
 interface IconPickerProps {
   /** Opened by the caller with `control.open()`; the picker closes itself. */
@@ -218,7 +219,7 @@ function UploadTab({ pageId, onUploaded, onPickImage }: UploadTabProps) {
         autoCorrect={false}
       />
       <Button
-        className="self-start"
+        style={a.self_start}
         appearance="solid"
         tone="accent"
         onPress={() => {

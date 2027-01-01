@@ -22,7 +22,7 @@ jest.mock('@oxy.so/services/ui/client', () => ({
     activeSessionId: `session-${mockAccount}`,
     oxyServices: mockServices,
   }),
-  useSupervision: () => ({ dataUpdatedAt: mockPolicyRevision }),
+  useSupervision: () => ({ updatedAt: mockPolicyRevision }),
 }));
 
 const refusal = (code: string, retryable: boolean) =>

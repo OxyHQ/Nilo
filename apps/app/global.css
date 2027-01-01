@@ -3,17 +3,15 @@
 @import "tailwindcss/utilities.css";
 @import "nativewind/theme";
 
-/* Bloom's design tokens: Bloom's components and the SDK's screens are
-   NativeWind className, and their utilities resolve from these. Nilo restates
-   none of them: a restated token re-skins Bloom's own components. */
+/* Bloom's design tokens, for the utilities Nilo's own classes use. Bloom and
+   the SDK draw without classes. Nilo restates none of the tokens: a restated
+   token re-skins Bloom's own components. */
 @import "@oxy.so/bloom/design-tokens/theme.css";
 
 @source "./app/**/*.{js,jsx,ts,tsx}";
 @source "./components/**/*.{js,jsx,ts,tsx}";
 @source "./lib/**/*.{js,jsx,ts,tsx}";
 @source "./hooks/**/*.{js,jsx,ts,tsx}";
-@source "../../node_modules/@oxy.so/services/lib/**/*.{js,jsx}";
-@source "../../node_modules/@oxy.so/bloom/lib/**/*.{js,jsx}";
 
 @theme {
   --font-sans: Inter, sans-serif;
